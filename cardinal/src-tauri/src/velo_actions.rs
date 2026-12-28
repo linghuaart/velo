@@ -1,7 +1,10 @@
 use crossbeam_channel::bounded;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-use objc2_foundation::{NSFileManager, NSString, NSURL};
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{
+    NSImage, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypePNG,
+    NSPasteboardTypeTIFF,
+};
+use objc2_foundation::{NSData, NSFileManager, NSString, NSURL};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -61,23 +64,16 @@ const FDA_LEGACY_URL: &str =
 const FDA_MODERN_EXTENSION_PATH: &str =
     "/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex";
 const FDA_REOPEN_DELAY_MS: u64 = 420;
-const MAX_AI_CONTEXT_FILES: usize = 10;
-const DEFAULT_AI_FILE_MAX_BYTES: usize = 16_384;
-const MIN_AI_FILE_MAX_BYTES: usize = 512;
-const MAX_AI_FILE_MAX_BYTES: usize = 65_536;
+const MAX_COPY_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
+const ALLOWED_IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif", "heic", "heif", "ico", "icns",
+    "avif",
+];
 const CLOUD_PLACEHOLDER_SEGMENTS: &[&str] = &["library/cloudstorage", "mobile documents"];
 #[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x0004;
 #[cfg(target_os = "macos")]
 const SF_DATALESS: u32 = 0x4000_0000;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiFileSnippet {
-    pub path: String,
-    pub content: String,
-    pub truncated: bool,
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -619,25 +615,58 @@ fn is_dataless_file(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-fn read_single_file_for_ai_context(raw_path: &str, max_bytes: usize) -> Option<AiFileSnippet> {
+pub(crate) fn validate_copy_image_path(raw_path: &str) -> Result<(PathBuf, bool), String> {
     if raw_path.trim().is_empty() {
-        return None;
+        return Err("Image path cannot be empty".to_string());
     }
     let path = Path::new(raw_path);
-    if !path.is_absolute() || is_cloud_placeholder_path(path) {
-        return None;
+    if !path.is_absolute() {
+        return Err(format!("Image path must be absolute: {raw_path}"));
+    }
+    if is_cloud_placeholder_path(path) {
+        return Err(format!(
+            "Refusing to read cloud placeholder path: {raw_path}"
+        ));
     }
 
-    let canonical_path = std::fs::canonicalize(path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .ok_or_else(|| format!("Unsupported image file type: {raw_path}"))?;
+    if !ALLOWED_IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("Unsupported image extension '.{ext}': {raw_path}"));
+    }
+
+    let canonical_path = std::fs::canonicalize(path)
+        .map_err(|e| format!("Image path cannot be resolved: {raw_path} ({e})"))?;
     if is_cloud_placeholder_path(&canonical_path) {
-        return None;
+        return Err(format!(
+            "Refusing to read cloud placeholder path: {raw_path}"
+        ));
     }
 
-    let pre_meta = std::fs::symlink_metadata(&canonical_path).ok()?;
-    if !pre_meta.file_type().is_file() || is_dataless_file(&pre_meta) {
-        return None;
+    let meta = std::fs::symlink_metadata(&canonical_path)
+        .map_err(|e| format!("Image metadata unavailable: {raw_path} ({e})"))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("Path is not a regular file: {raw_path}"));
+    }
+    if is_dataless_file(&meta) {
+        return Err(format!(
+            "Refusing to download dataless cloud file: {raw_path}"
+        ));
+    }
+    if meta.len() > MAX_COPY_IMAGE_BYTES {
+        return Err(format!(
+            "Image exceeds 50 MiB limit ({} bytes): {raw_path}",
+            meta.len()
+        ));
     }
 
+    Ok((canonical_path, ext == "png"))
+}
+
+fn read_image_bytes_bounded(canonical_path: &Path) -> Result<Vec<u8>, String> {
     let mut open_opts = std::fs::OpenOptions::new();
     open_opts.read(true);
     #[cfg(target_os = "macos")]
@@ -645,70 +674,80 @@ fn read_single_file_for_ai_context(raw_path: &str, max_bytes: usize) -> Option<A
         use std::os::unix::fs::OpenOptionsExt;
         open_opts.custom_flags(O_NONBLOCK);
     }
-    let mut file = open_opts.open(&canonical_path).ok()?;
-    let opened_meta = file.metadata().ok()?;
-    if !opened_meta.is_file() || is_dataless_file(&opened_meta) {
-        return None;
+    let mut file = open_opts
+        .open(canonical_path)
+        .map_err(|e| format!("Failed to open image file: {e}"))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect opened image file: {e}"))?;
+    if !opened_meta.is_file() {
+        return Err("Opened image path is not a regular file".to_string());
+    }
+    if is_dataless_file(&opened_meta) {
+        return Err("Refusing to download dataless cloud image".to_string());
+    }
+    if opened_meta.len() > MAX_COPY_IMAGE_BYTES {
+        return Err("Image exceeds 50 MiB limit".to_string());
     }
 
-    let mut buf = Vec::with_capacity(max_bytes.saturating_add(1).min(65_537));
+    let mut bytes = Vec::with_capacity((opened_meta.len() as usize).min(4 * 1024 * 1024));
     file.by_ref()
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut buf)
-        .ok()?;
-
-    if buf.contains(&0) {
-        return None;
+        .take(MAX_COPY_IMAGE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read image bytes: {e}"))?;
+    if bytes.len() as u64 > MAX_COPY_IMAGE_BYTES {
+        return Err("Image exceeds 50 MiB limit".to_string());
     }
-
-    let truncated = buf.len() > max_bytes;
-    let content = if truncated {
-        let slice = &buf[..max_bytes];
-        match std::str::from_utf8(slice) {
-            Ok(text) => text.to_string(),
-            Err(err) if err.error_len().is_none() => {
-                std::str::from_utf8(&slice[..err.valid_up_to()])
-                    .ok()?
-                    .to_string()
-            }
-            Err(_) => return None,
-        }
-    } else {
-        String::from_utf8(buf).ok()?
-    };
-
-    Some(AiFileSnippet {
-        path: raw_path.to_string(),
-        content,
-        truncated,
-    })
-}
-
-pub(crate) fn read_files_for_ai_context_sync(
-    paths: &[String],
-    max_bytes_per_file: Option<usize>,
-) -> Vec<AiFileSnippet> {
-    let limit = max_bytes_per_file
-        .unwrap_or(DEFAULT_AI_FILE_MAX_BYTES)
-        .clamp(MIN_AI_FILE_MAX_BYTES, MAX_AI_FILE_MAX_BYTES);
-
-    paths
-        .iter()
-        .take(MAX_AI_CONTEXT_FILES)
-        .filter_map(|path| read_single_file_for_ai_context(path, limit))
-        .collect()
+    if bytes.is_empty() {
+        return Err("Image file is empty".to_string());
+    }
+    Ok(bytes)
 }
 
 #[tauri::command]
-pub async fn read_files_for_ai_context(
-    paths: Vec<String>,
-    max_bytes_per_file: Option<usize>,
-) -> Result<Vec<AiFileSnippet>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        read_files_for_ai_context_sync(&paths, max_bytes_per_file)
+pub async fn copy_image_to_clipboard(
+    app_handle: tauri::AppHandle,
+    path: String,
+) -> Result<(), String> {
+    let (bytes, is_png) = tauri::async_runtime::spawn_blocking(move || {
+        let (canonical_path, is_png) = validate_copy_image_path(&path)?;
+        let bytes = read_image_bytes_bounded(&canonical_path)?;
+        Ok::<_, String>((bytes, is_png))
     })
     .await
-    .map_err(|e| format!("Read files for AI context task failed: {e}"))
+    .map_err(|e| format!("Read image task failed: {e}"))??;
+
+    let (tx, rx) = bounded::<Result<(), String>>(1);
+    app_handle
+        .run_on_main_thread(move || {
+            let res = objc2::rc::autoreleasepool(|_| unsafe {
+                let ns_data = NSData::from_vec(bytes);
+                let Some(image) = NSImage::initWithData(NSImage::alloc(), &ns_data) else {
+                    return Err("Failed to decode image data".to_string());
+                };
+                let Some(tiff_data) = image.TIFFRepresentation() else {
+                    return Err("Failed to encode image as TIFF".to_string());
+                };
+                let pasteboard = NSPasteboard::generalPasteboard();
+                pasteboard.clearContents();
+                if !pasteboard.setData_forType(Some(&tiff_data), NSPasteboardTypeTIFF) {
+                    return Err("Failed to write TIFF image to pasteboard".to_string());
+                }
+                if is_png {
+                    let _ = pasteboard.setData_forType(Some(&ns_data), NSPasteboardTypePNG);
+                }
+                Ok(())
+            });
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("Failed to dispatch clipboard image copy: {e:?}"))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|e| format!("Failed to receive clipboard image copy result: {e:?}"))?
+    })
+    .await
+    .map_err(|e| format!("Clipboard image copy task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -941,149 +980,49 @@ mod tests {
     }
 
     #[test]
-    fn cloud_placeholder_check_is_case_insensitive_and_blocks_symlinked_parent() {
+    fn validate_copy_image_path_enforces_ext_cloud_dir_and_size() {
+        let temp = TempDirGuard::new("copy-image");
+        let png_file = temp.0.join("shot.PNG");
+        std::fs::write(&png_file, b"png-bytes").unwrap();
+        let jpg_file = temp.0.join("photo.jpg");
+        std::fs::write(&jpg_file, b"jpg-bytes").unwrap();
+        let txt_file = temp.0.join("notes.txt");
+        std::fs::write(&txt_file, b"text").unwrap();
+        let subdir = temp.0.join("folder.png");
+        std::fs::create_dir(&subdir).unwrap();
+        let cloud_dir = temp.0.join("Library/CloudStorage/iCloud");
+        std::fs::create_dir_all(&cloud_dir).unwrap();
+        let cloud_img = cloud_dir.join("cloud.png");
+        std::fs::write(&cloud_img, b"cloud").unwrap();
+        let symlink_to_cloud = temp.0.join("alias.png");
+        std::os::unix::fs::symlink(&cloud_img, &symlink_to_cloud).unwrap();
+
+        let (resolved_png, is_png) =
+            validate_copy_image_path(&png_file.to_string_lossy()).expect("png valid");
+        assert!(is_png);
+        assert_eq!(resolved_png, std::fs::canonicalize(&png_file).unwrap());
+
+        let (_, is_jpg_png) =
+            validate_copy_image_path(&jpg_file.to_string_lossy()).expect("jpg valid");
+        assert!(!is_jpg_png);
+
+        assert!(validate_copy_image_path("").is_err());
+        assert!(validate_copy_image_path("relative/shot.png").is_err());
+        assert!(validate_copy_image_path(&txt_file.to_string_lossy()).is_err());
+        assert!(validate_copy_image_path(&subdir.to_string_lossy()).is_err());
+        assert!(validate_copy_image_path(&cloud_img.to_string_lossy()).is_err());
+        assert!(validate_copy_image_path(&symlink_to_cloud.to_string_lossy()).is_err());
+        assert!(validate_copy_image_path(&temp.0.join("missing.png").to_string_lossy()).is_err());
+
+        // Cloud placeholder check helper remains intact
         assert!(is_cloud_placeholder_path(Path::new(
             "/Users/alice/library/cloudstorage/iCloud/a.txt"
         )));
         assert!(is_cloud_placeholder_path(Path::new(
-            "/Users/alice/LIBRARY/CLOUDSTORAGE/Box/b.txt"
-        )));
-        assert!(is_cloud_placeholder_path(Path::new(
             "/Users/alice/mobile documents/com~apple~CloudDocs/c.txt"
-        )));
-        assert!(is_cloud_placeholder_path(Path::new(
-            "/Users/alice/MOBILE DOCUMENTS/d.txt"
         )));
         assert!(!is_cloud_placeholder_path(Path::new(
             "/Users/alice/Documents/local.txt"
         )));
-
-        let temp = TempDirGuard::new("ai-ctx-cloud-parent");
-        let cloud_dir = temp.0.join("Library/CloudStorage/iCloud");
-        std::fs::create_dir_all(&cloud_dir).unwrap();
-        let cloud_file = cloud_dir.join("secret.txt");
-        std::fs::write(&cloud_file, "should skip").unwrap();
-
-        let parent_link = temp.0.join("local_alias");
-        std::os::unix::fs::symlink(&cloud_dir, &parent_link).unwrap();
-        let through_parent_link = parent_link.join("secret.txt");
-
-        let snippets = read_files_for_ai_context_sync(
-            &[through_parent_link.to_string_lossy().into_owned()],
-            None,
-        );
-        assert!(snippets.is_empty());
-    }
-
-    #[test]
-    fn read_files_for_ai_context_reads_text_and_handles_truncation() {
-        let temp = TempDirGuard::new("ai-ctx-text");
-        let short_file = temp.0.join("short.rs");
-        std::fs::write(&short_file, "fn main() {}\n").unwrap();
-
-        // Write > 512 bytes with a multi-byte UTF-8 character straddling the 512-byte boundary
-        let long_file = temp.0.join("long.txt");
-        let mut long_content = "a".repeat(511);
-        long_content.push('中'); // 3 bytes: offsets 511..514
-        long_content.push_str("tail");
-        std::fs::write(&long_file, &long_content).unwrap();
-
-        let paths = vec![
-            short_file.to_string_lossy().into_owned(),
-            long_file.to_string_lossy().into_owned(),
-        ];
-        // Request below minimum clamp (100 -> clamped to 512)
-        let snippets = read_files_for_ai_context_sync(&paths, Some(100));
-        assert_eq!(snippets.len(), 2);
-
-        assert_eq!(snippets[0].content, "fn main() {}\n");
-        assert!(!snippets[0].truncated);
-
-        assert!(snippets[1].truncated);
-        assert_eq!(snippets[1].content.len(), 511);
-        assert!(snippets[1].content.chars().all(|c| c == 'a'));
-    }
-
-    #[test]
-    fn read_files_for_ai_context_skips_binary_dir_fifo_and_cloud_paths() {
-        let temp = TempDirGuard::new("ai-ctx-skip");
-        let good_file = temp.0.join("ok.txt");
-        std::fs::write(&good_file, "clean utf8").unwrap();
-
-        let binary_file = temp.0.join("blob.bin");
-        std::fs::write(&binary_file, b"hello\0world").unwrap();
-
-        let invalid_utf8_file = temp.0.join("latin1.txt");
-        std::fs::write(&invalid_utf8_file, b"bad\xff\xfebytes").unwrap();
-
-        let subdir = temp.0.join("folder");
-        std::fs::create_dir(&subdir).unwrap();
-
-        let fifo_path = temp.0.join("pipe.fifo");
-        let status = Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .expect("mkfifo should succeed on macOS");
-        assert!(status.success());
-
-        let cloud_dir = temp.0.join("Library/CloudStorage/iCloud");
-        std::fs::create_dir_all(&cloud_dir).unwrap();
-        let cloud_file = cloud_dir.join("note.txt");
-        std::fs::write(&cloud_file, "should skip").unwrap();
-
-        let mobile_dir = temp.0.join("Mobile Documents/com~apple~CloudDocs");
-        std::fs::create_dir_all(&mobile_dir).unwrap();
-        let mobile_file = mobile_dir.join("doc.txt");
-        std::fs::write(&mobile_file, "should skip").unwrap();
-
-        let symlink_to_good = temp.0.join("link_good.txt");
-        std::os::unix::fs::symlink(&good_file, &symlink_to_good).unwrap();
-
-        let symlink_to_cloud = temp.0.join("link_cloud.txt");
-        std::os::unix::fs::symlink(&cloud_file, &symlink_to_cloud).unwrap();
-
-        let symlink_to_dir = temp.0.join("link_dir");
-        std::os::unix::fs::symlink(&subdir, &symlink_to_dir).unwrap();
-
-        let paths = vec![
-            binary_file.to_string_lossy().into_owned(),
-            invalid_utf8_file.to_string_lossy().into_owned(),
-            subdir.to_string_lossy().into_owned(),
-            fifo_path.to_string_lossy().into_owned(),
-            cloud_file.to_string_lossy().into_owned(),
-            mobile_file.to_string_lossy().into_owned(),
-            symlink_to_cloud.to_string_lossy().into_owned(),
-            symlink_to_dir.to_string_lossy().into_owned(),
-            good_file.to_string_lossy().into_owned(),
-            symlink_to_good.to_string_lossy().into_owned(),
-        ];
-
-        let snippets = read_files_for_ai_context_sync(&paths, None);
-        let returned_paths: Vec<&str> = snippets.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(
-            returned_paths,
-            vec![
-                good_file.to_string_lossy().as_ref(),
-                symlink_to_good.to_string_lossy().as_ref(),
-            ]
-        );
-        assert!(is_cloud_placeholder_path(&cloud_file));
-        assert!(is_cloud_placeholder_path(&mobile_file));
-    }
-
-    #[test]
-    fn read_files_for_ai_context_caps_at_ten_paths() {
-        let temp = TempDirGuard::new("ai-ctx-cap");
-        let mut paths = Vec::new();
-        for i in 0..15 {
-            let file = temp.0.join(format!("f{i}.txt"));
-            std::fs::write(&file, format!("content-{i}")).unwrap();
-            paths.push(file.to_string_lossy().into_owned());
-        }
-
-        let snippets = read_files_for_ai_context_sync(&paths, Some(1024));
-        assert_eq!(snippets.len(), MAX_AI_CONTEXT_FILES);
-        assert_eq!(snippets[0].content, "content-0");
-        assert_eq!(snippets[9].content, "content-9");
     }
 }

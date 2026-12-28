@@ -42,6 +42,8 @@ describe('useVeloSearchPrefs', () => {
     expect(result.current.prefs.quickLaunchShortcut).toBe(QUICK_LAUNCH_SHORTCUT);
     expect(result.current.prefs.smartRankingEnabled).toBe(true);
     expect(result.current.prefs.quickHomeEnabled).toBe(true);
+    expect(result.current.prefs.cleanModeEnabled).toBe(true);
+    expect(result.current.prefs.launchInLauncherMode).toBe(false);
   });
 
   it('persists updated preferences to localStorage', () => {
@@ -55,6 +57,8 @@ describe('useVeloSearchPrefs', () => {
       result.current.setQuickLaunchShortcut('Alt+Space');
       result.current.setSmartRankingEnabled(false);
       result.current.setQuickHomeEnabled(false);
+      result.current.setCleanModeEnabled(false);
+      result.current.setLaunchInLauncherMode(true);
     });
 
     expect(result.current.prefs).toEqual({
@@ -65,6 +69,8 @@ describe('useVeloSearchPrefs', () => {
       quickLaunchShortcut: 'Alt+Space',
       smartRankingEnabled: false,
       quickHomeEnabled: false,
+      cleanModeEnabled: false,
+      launchInLauncherMode: true,
     });
 
     const stored = JSON.parse(
@@ -100,6 +106,27 @@ describe('useVeloSearchPrefs', () => {
     });
   });
 
+  it('preserves backwards compatibility with older saved prefs missing new keys', () => {
+    window.localStorage.setItem(
+      VELO_SEARCH_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        pinyinEnabled: false,
+        hideOnOpen: true,
+        clearOnQuickLaunch: true,
+        preferredEditor: 'zed',
+        quickLaunchShortcut: 'Alt+Space',
+        smartRankingEnabled: false,
+        quickHomeEnabled: false,
+      }),
+    );
+
+    const { result } = renderHook(() => useVeloSearchPrefs());
+    expect(result.current.prefs.cleanModeEnabled).toBe(true);
+    expect(result.current.prefs.launchInLauncherMode).toBe(false);
+    expect(result.current.prefs.preferredEditor).toBe('zed');
+    expect(result.current.prefs.smartRankingEnabled).toBe(false);
+  });
+
   it('syncs quickLaunchShortcut from velo.quickLaunchShortcut storage key', () => {
     window.localStorage.setItem(QUICK_LAUNCH_SHORTCUT_STORAGE_KEY, 'Control+Option+K');
     const { result } = renderHook(() => useVeloSearchPrefs());
@@ -115,6 +142,8 @@ describe('useVeloSearchPrefs', () => {
       result.current.setClearOnQuickLaunch(true);
       result.current.setPreferredEditor('vscode');
       result.current.setQuickLaunchShortcut('Alt+Space');
+      result.current.setCleanModeEnabled(false);
+      result.current.setLaunchInLauncherMode(true);
     });
 
     act(() => {

@@ -7,6 +7,13 @@ import { useTranslation } from 'react-i18next';
 import type { TrashResult } from '../types/velo';
 import { openResultPath } from '../utils/openResultPath';
 import { splitPath } from '../utils/path';
+import { isImageFilePath } from '../utils/projectBadge';
+
+export type UseContextMenuOptions = {
+  onTogglePin?: (path: string) => void;
+  isPathPinned?: (path: string) => boolean;
+  onCopyImage?: (path: string) => void;
+};
 
 type UseContextMenuResult = {
   showContextMenu: (event: ReactMouseEvent<HTMLElement>, targetPaths: string[]) => void;
@@ -18,8 +25,11 @@ export function useContextMenu(
   onQuickLookRequest?: () => void | Promise<void>,
   onTrashRequest?: (paths: string[]) => void,
   onOpenPath?: (path: string) => void,
-  onCopyAiReference?: (paths: string[]) => void,
+  options?: UseContextMenuOptions,
 ): UseContextMenuResult {
+  const onTogglePin = options?.onTogglePin;
+  const isPathPinned = options?.isPathPinned;
+  const onCopyImage = options?.onCopyImage;
   const { t } = useTranslation();
   const writeClipboard = useCallback((text: string) => {
     if (!navigator?.clipboard?.writeText) {
@@ -40,6 +50,7 @@ export function useContextMenu(
         targetPaths.length > 1 ? t('contextMenu.copyFilenames') : t('contextMenu.copyFilename');
       const copyPathLabel =
         targetPaths.length > 1 ? t('contextMenu.copyPaths') : t('contextMenu.copyPath');
+      const singlePath = targetPaths.length === 1 ? targetPaths[0] : null;
       const items: MenuItemOptions[] = [
         {
           id: 'context_menu.open_item',
@@ -72,6 +83,17 @@ export function useContextMenu(
             }
           },
         },
+        ...(singlePath && onTogglePin
+          ? [
+              {
+                id: 'context_menu.toggle_pin',
+                text: isPathPinned?.(singlePath) ? '取消置顶' : '置顶到首页',
+                action: () => {
+                  onTogglePin(singlePath);
+                },
+              },
+            ]
+          : []),
         {
           id: 'context_menu.copy_filename',
           text: copyFilenameLabel,
@@ -90,14 +112,13 @@ export function useContextMenu(
             writeClipboard(targetPaths.join('\n'));
           },
         },
-        ...(onCopyAiReference
+        ...(singlePath && isImageFilePath(singlePath) && onCopyImage
           ? [
               {
-                id: 'context_menu.copy_ai_reference',
-                text: '复制为 AI @路径引用',
-                accelerator: 'Cmd+Shift+A',
+                id: 'context_menu.copy_image',
+                text: '复制图片本体',
                 action: () => {
-                  onCopyAiReference(targetPaths);
+                  onCopyImage(singlePath);
                 },
               },
             ]
@@ -146,7 +167,16 @@ export function useContextMenu(
 
       return items;
     },
-    [onCopyAiReference, onOpenPath, onQuickLookRequest, onTrashRequest, t, writeClipboard],
+    [
+      isPathPinned,
+      onCopyImage,
+      onOpenPath,
+      onQuickLookRequest,
+      onTogglePin,
+      onTrashRequest,
+      t,
+      writeClipboard,
+    ],
   );
 
   const buildHeaderMenuItems = useCallback((): MenuItemOptions[] => {

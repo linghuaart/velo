@@ -274,6 +274,12 @@ fn score_entry(
     score += (60.0 - name_len) * 1.2;
 
     // 3. Path locality (zero heap allocations)
+    let is_chat_workspace = path_contains_dir_segment(path_lower, "xwechat_files")
+        || path_contains_dir_segment(path_lower, "com.tencent.weworkmac")
+        || path_contains_dir_segment(path_lower, "weworkmac")
+        || path_contains_dir_segment(path_lower, "larkshell");
+    let mut under_library_caches = false;
+
     if let (Some(home), Some(desktop), Some(documents), Some(downloads), Some(library), Some(caches)) = (
         ctx.home_dir.as_deref(),
         ctx.desktop.as_deref(),
@@ -287,13 +293,18 @@ fn score_entry(
             || is_under_dir(path_lower, downloads)
         {
             score += 220.0;
+        } else if is_chat_workspace {
+            score += 180.0;
         } else if is_under_dir(path_lower, home) && !is_under_dir(path_lower, library) {
             score += 150.0;
         }
 
         if is_under_dir(path_lower, caches) {
+            under_library_caches = true;
             score -= 240.0;
         }
+    } else if is_chat_workspace {
+        score += 180.0;
     }
 
     if path_contains_dir_segment(path_lower, "node_modules")
@@ -302,6 +313,19 @@ fn score_entry(
         || path_contains_dir_segment(path_lower, "deriveddata")
     {
         score -= 240.0;
+    }
+
+    if !under_library_caches
+        && (path_contains_dir_segment(path_lower, ".t3")
+            || path_contains_dir_segment(path_lower, "worktree-checkouts")
+            || path_contains_dir_segment(path_lower, "caches")
+            || path_contains_dir_segment(path_lower, ".cache")
+            || path_contains_dir_segment(path_lower, "code cache")
+            || path_contains_dir_segment(path_lower, ".next")
+            || path_contains_dir_segment(path_lower, ".venv")
+            || path_contains_dir_segment(path_lower, "__pycache__"))
+    {
+        score -= 260.0;
     }
 
     if is_under_dir(path_lower, "/system")
@@ -677,5 +701,49 @@ mod tests {
         assert!(path_contains_dir_segment("/repo/node_modules", "node_modules"));
         assert!(!path_contains_dir_segment("/repo/my_node_modules_bak/pkg", "node_modules"));
         assert!(!path_contains_dir_segment("/repo/targets/out", "target"));
+    }
+
+    #[test]
+    fn smart_rank_boosts_chat_workspaces_and_penalizes_extended_noise_dirs() {
+        let now = 1_700_000_000i64;
+        let empty = std::collections::HashMap::new();
+        let mut entries = vec![
+            entry_with_metadata(
+                5,
+                "/Users/test/.t3/worktree-checkouts/repo/contract.pdf",
+                metadata_with_mtime(0),
+            ),
+            entry_with_metadata(
+                4,
+                "/Users/test/projects/app/.venv/contract.pdf",
+                metadata_with_mtime(0),
+            ),
+            entry_with_metadata(
+                3,
+                "/Users/test/projects/app/.next/contract.pdf",
+                metadata_with_mtime(0),
+            ),
+            entry_with_metadata(
+                2,
+                "/Users/test/Library/Application Support/LarkShell/contract.pdf",
+                metadata_with_mtime(0),
+            ),
+            entry_with_metadata(
+                1,
+                "/Users/test/Library/Containers/com.tencent.WeWorkMac/Data/Documents/contract.pdf",
+                metadata_with_mtime(0),
+            ),
+            entry_with_metadata(
+                0,
+                "/Users/test/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/contract.pdf",
+                metadata_with_mtime(0),
+            ),
+        ];
+
+        rank_entries_smart(&mut entries, "contract", Some("/Users/test"), &empty, now);
+        let order: Vec<usize> = entries.iter().map(|e| e.slab_index.get()).collect();
+        // WeChat (0), WeCom (1), Feishu (2) must all rank ahead of .next (3), .venv (4), .t3/worktree-checkouts (5)
+        assert!(order[..3].iter().all(|&id| id <= 2), "expected chat files top 3, got {order:?}");
+        assert!(order[3..].iter().all(|&id| id >= 3), "expected noise files bottom 3, got {order:?}");
     }
 }

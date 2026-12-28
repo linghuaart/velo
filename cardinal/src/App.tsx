@@ -14,6 +14,7 @@ import { PreviewInspector } from './components/PreviewInspector';
 import { CommandPalette } from './components/CommandPalette';
 import { QuickHomePanel } from './components/QuickHomePanel';
 import type { NodeInfoResponse, SearchResultItem } from './types/search';
+import type { ResultsSummaryPayload } from './types/ipc';
 import type { SlabIndex } from './types/slab';
 import type {
   CacheInfoPayload,
@@ -55,11 +56,12 @@ import {
   saveSavedSearches,
 } from './utils/veloQueryFilters';
 import {
-  buildVeloMcpConfigJson,
-  formatAiMarkdownContext,
-  formatAiPathsReference,
-  type AiContextSnippet,
-} from './utils/aiContext';
+  isPathPinned,
+  loadPinnedItems,
+  removePinnedPaths,
+  togglePinnedItem,
+  type PinnedItem,
+} from './utils/pinnedItems';
 import {
   computeFrecencyScoreMap,
   loadFrecencyRecords,
@@ -138,6 +140,17 @@ function isCodeOrTextFilePath(filePath: string): boolean {
   return CODE_TEXT_EXTENSIONS.has(name.slice(dotIdx + 1).toLowerCase());
 }
 
+function readStoredLayoutMode(): LayoutMode {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'workbench';
+    const raw = window.localStorage.getItem(LAYOUT_MODE_KEY);
+    if (raw === 'launcher' || raw === 'compact') return 'launcher';
+    return 'workbench';
+  } catch {
+    return 'workbench';
+  }
+}
+
 function readStoredString<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return fallback;
@@ -208,16 +221,37 @@ function computeGridColumns(): number {
 
 function App() {
   const {
+    prefs: searchPrefs,
+    setPinyinEnabled,
+    setHideOnOpen,
+    setClearOnQuickLaunch,
+    setPreferredEditor,
+    setQuickLaunchShortcut,
+    setSmartRankingEnabled,
+    setQuickHomeEnabled,
+    setCleanModeEnabled,
+    setLaunchInLauncherMode,
+    resetSearchPrefs,
+    defaults: defaultSearchPrefs,
+  } = useVeloSearchPrefs();
+
+  const [browseAllInEmptyQuery, setBrowseAllInEmptyQuery] = useState(false);
+
+  const {
     state,
     searchParams,
     updateSearchParams,
     queueSearch,
     queueDirectorySearch,
     queueDirectoryScopeOpen,
+    applyDirectoryScope,
+    applyQueryAndDirectory,
     handleStatusUpdate,
     setLifecycleState,
     requestRescan,
-  } = useFileSearch();
+  } = useFileSearch({
+    suppressEmptySearch: searchPrefs.quickHomeEnabled && !browseAllInEmptyQuery,
+  });
   const {
     results,
     resultsVersion,
@@ -231,6 +265,7 @@ function App() {
     initialFetchCompleted,
     durationMs,
     resultCount,
+    noiseHiddenCount,
     searchError,
     lifecycleState,
   } = state;
@@ -240,47 +275,54 @@ function App() {
   const virtualListRef = useRef<VirtualListHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const {
-    prefs: searchPrefs,
-    setPinyinEnabled,
-    setHideOnOpen,
-    setClearOnQuickLaunch,
-    setPreferredEditor,
-    setQuickLaunchShortcut,
-    setSmartRankingEnabled,
-    setQuickHomeEnabled,
-    resetSearchPrefs,
-    defaults: defaultSearchPrefs,
-  } = useVeloSearchPrefs();
-
-  // Keep backend pinyin matching synced with user preference.
+  // Keep backend pinyin matching & clean mode synced with user preferences.
   useEffect(() => {
-    const currentEffective = searchParams.pinyinEnabled !== false;
-    if (currentEffective !== searchPrefs.pinyinEnabled) {
-      updateSearchParams({ pinyinEnabled: searchPrefs.pinyinEnabled });
+    const currentEffectivePinyin = searchParams.pinyinEnabled !== false;
+    const currentEffectiveClean = searchParams.cleanMode !== false;
+    const patch: Partial<typeof searchParams> = {};
+    if (currentEffectivePinyin !== searchPrefs.pinyinEnabled) {
+      patch.pinyinEnabled = searchPrefs.pinyinEnabled;
     }
-  }, [searchParams.pinyinEnabled, searchPrefs.pinyinEnabled, updateSearchParams]);
+    if (currentEffectiveClean !== searchPrefs.cleanModeEnabled) {
+      patch.cleanMode = searchPrefs.cleanModeEnabled;
+    }
+    if (Object.keys(patch).length > 0) {
+      updateSearchParams(patch);
+    }
+  }, [
+    searchParams.cleanMode,
+    searchParams.pinyinEnabled,
+    searchPrefs.cleanModeEnabled,
+    searchPrefs.pinyinEnabled,
+    updateSearchParams,
+  ]);
 
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
-    readStoredString<LayoutMode>(LAYOUT_MODE_KEY, ['workbench', 'compact'], 'workbench'),
-  );
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => readStoredLayoutMode());
+  const prevLayoutModeRef = useRef<LayoutMode>(layoutMode);
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    readStoredString<ViewMode>(VIEW_MODE_KEY, ['list', 'grid'], 'list'),
+    readStoredString<ViewMode>(VIEW_MODE_KEY, ['list', 'grid', 'projects'], 'list'),
   );
+  const effectiveViewMode: ViewMode = layoutMode === 'launcher' ? 'list' : viewMode;
+  const projectQuickOpenPathsRef = useRef<readonly string[]>([]);
+  const handleProjectQuickOpenPathsChange = useCallback((paths: readonly string[]) => {
+    projectQuickOpenPathsRef.current = paths;
+  }, []);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
     readStoredBool(INSPECTOR_OPEN_KEY, true),
   );
   const [savedSearches, setSavedSearches] = useState<SavedSearch[]>(() => loadSavedSearches());
+  const [pinnedItems, setPinnedItems] = useState<PinnedItem[]>(() => loadPinnedItems());
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [paletteTrashPaths, setPaletteTrashPaths] = useState<string[] | null>(null);
   const [availableEditors, setAvailableEditors] = useState<EditorInfo[]>([]);
   const [quickScopes, setQuickScopes] = useState<QuickScopeInfo[]>([]);
   const [appBundlePath, setAppBundlePath] = useState<string | null>(null);
   const [cacheInfo, setCacheInfo] = useState<CacheInfoPayload | null>(null);
+  const [resultsSummary, setResultsSummary] = useState<ResultsSummaryPayload | null>(null);
+  const resultsSummarySeqRef = useRef(0);
   const [frecencyRecords, setFrecencyRecords] = useState<FrecencyRecord[]>(() =>
     loadFrecencyRecords(),
   );
-  const [browseAllInEmptyQuery, setBrowseAllInEmptyQuery] = useState(false);
   const [gridResolvedItems, setGridResolvedItems] = useState<readonly SearchResultItem[]>([]);
   const gridResolvedItemsRef = useRef<readonly SearchResultItem[]>([]);
   gridResolvedItemsRef.current = gridResolvedItems;
@@ -316,6 +358,13 @@ function App() {
     () => [...frecencyRecords].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt).slice(0, 9),
     [frecencyRecords],
   );
+  const quickHomeLaunchPaths = useMemo(() => {
+    const pinnedSet = new Set(pinnedItems.map((item) => item.path));
+    return [
+      ...pinnedItems.map((item) => item.path),
+      ...recentFiles.filter((record) => !pinnedSet.has(record.path)).map((record) => record.path),
+    ].slice(0, 9);
+  }, [pinnedItems, recentFiles]);
   const frecencyScoresRef = useRef<Record<string, number>>({});
   frecencyScoresRef.current = useMemo(
     () => computeFrecencyScoreMap(frecencyRecords),
@@ -324,6 +373,14 @@ function App() {
 
   useEffect(() => {
     writeStoredValue(LAYOUT_MODE_KEY, layoutMode);
+    if (prevLayoutModeRef.current !== layoutMode || layoutMode === 'launcher') {
+      prevLayoutModeRef.current = layoutMode;
+      if (typeof invoke === 'function') {
+        void Promise.resolve(invoke('set_layout_window_mode', { mode: layoutMode })).catch(
+          () => {},
+        );
+      }
+    }
   }, [layoutMode]);
 
   useEffect(() => {
@@ -432,14 +489,14 @@ function App() {
         if (Array.isArray(ranked) && ranked.length === displayedResults.length) {
           setSmartRankedView({ version: versionSnapshot, results: ranked });
         }
-        if (viewMode === 'grid') {
+        if (effectiveViewMode === 'grid' || effectiveViewMode === 'projects') {
           setSmartRankSettledVersion(versionSnapshot);
         }
       })
       .catch(() => {
         if (smartRankSeqRef.current !== seq) return;
         // Fallback silently to displayedResults if IPC unavailable (e.g. unit tests).
-        if (viewMode === 'grid') {
+        if (effectiveViewMode === 'grid' || effectiveViewMode === 'projects') {
           setSmartRankSettledVersion(versionSnapshot);
         }
       });
@@ -447,12 +504,18 @@ function App() {
     return () => {
       smartRankSeqRef.current += 1;
     };
-  }, [currentQuery, displayedResults, displayedResultsVersion, smartRankEligible, viewMode]);
+  }, [
+    currentQuery,
+    displayedResults,
+    displayedResultsVersion,
+    effectiveViewMode,
+    smartRankEligible,
+  ]);
 
   const hasFreshSmartRanking =
     smartRankEligible && smartRankedView?.version === displayedResultsVersion;
   const isSmartRankingPending =
-    viewMode === 'grid' &&
+    (effectiveViewMode === 'grid' || effectiveViewMode === 'projects') &&
     smartRankEligible &&
     !hasFreshSmartRanking &&
     smartRankSettledVersion !== displayedResultsVersion;
@@ -472,9 +535,9 @@ function App() {
     getItemFallback: (index) => gridResolvedItemsRef.current[index],
   });
 
-  // In grid mode VirtualList isn't mounted, so resolve selected paths from gridResolvedItems.
+  // In grid/projects mode VirtualList isn't mounted, so resolve selected paths from gridResolvedItems.
   const selectedPaths = useMemo(() => {
-    if (viewMode !== 'grid') {
+    if (effectiveViewMode !== 'grid' && effectiveViewMode !== 'projects') {
       return listSelectedPaths;
     }
     if (listSelectedPaths.length > 0) {
@@ -483,7 +546,7 @@ function App() {
     return selectedIndices
       .map((index) => gridResolvedItems[index]?.path)
       .filter((p): p is string => Boolean(p));
-  }, [gridResolvedItems, listSelectedPaths, selectedIndices, viewMode]);
+  }, [effectiveViewMode, gridResolvedItems, listSelectedPaths, selectedIndices]);
 
   const showQuickHomeRef = useRef(false);
 
@@ -550,10 +613,12 @@ function App() {
     eventFilterQuery,
   });
 
-  const getQuickLookPaths = useCallback(
+  const activeSelectedPaths = useMemo(
     () => (activeTab === 'files' ? selectedPaths : []),
     [activeTab, selectedPaths],
   );
+
+  const getQuickLookPaths = useCallback(() => activeSelectedPaths, [activeSelectedPaths]);
 
   const { toggleQuickLook, updateQuickLook, closeQuickLook } = useQuickLook({
     getPaths: getQuickLookPaths,
@@ -589,55 +654,49 @@ function App() {
     }
   }, []);
 
-  const handleCopyAiReference = useCallback(
+  const handleTogglePin = useCallback(
+    (path: string) => {
+      if (!path) return;
+      const wasPinned = isPathPinned(pinnedItems, path);
+      const next = togglePinnedItem(path);
+      setPinnedItems(next);
+      showToast(wasPinned ? '已取消首页置顶' : '已置顶到首页收藏');
+    },
+    [pinnedItems, showToast],
+  );
+
+  const checkPathPinned = useCallback(
+    (path: string) => isPathPinned(pinnedItems, path),
+    [pinnedItems],
+  );
+
+  const handleCopyImage = useCallback(
+    async (path: string): Promise<boolean> => {
+      if (!path || typeof invoke !== 'function') return false;
+      try {
+        await invoke('copy_image_to_clipboard', { path });
+        showToast('已复制图片本体，可直接 ⌘V 粘贴到微信 / 飞书');
+        return true;
+      } catch (err) {
+        console.error('Failed to copy image to clipboard', err);
+        showToast('复制图片失败');
+        return false;
+      }
+    },
+    [showToast],
+  );
+
+  const handleCopyPaths = useCallback(
     async (paths: readonly string[]) => {
-      const formatted = formatAiPathsReference(paths);
-      if (!formatted) return;
-      const ok = await handleCopyText(formatted);
+      const clean = paths.filter(Boolean);
+      if (clean.length === 0) return;
+      const ok = await handleCopyText(clean.join('\n'));
       if (ok) {
-        showToast(
-          paths.length === 1
-            ? '已复制 AI @路径引用'
-            : `已复制 ${paths.length} 个 AI @路径引用`,
-        );
+        showToast(clean.length === 1 ? '已复制文件路径' : `已复制 ${clean.length} 个文件路径`);
       }
     },
     [handleCopyText, showToast],
   );
-
-  const handleCopyAiCodeContext = useCallback(
-    async (paths: readonly string[]) => {
-      const cleanPaths = paths.filter(Boolean);
-      if (cleanPaths.length === 0) return;
-      try {
-        const snippets = await invoke<AiContextSnippet[]>('read_files_for_ai_context', {
-          paths: cleanPaths,
-        });
-        if (Array.isArray(snippets) && snippets.length > 0) {
-          const ok = await handleCopyText(formatAiMarkdownContext(snippets));
-          if (ok) {
-            showToast(`已复制 ${snippets.length} 个文件代码上下文给 AI`);
-          }
-          return;
-        }
-      } catch (err) {
-        console.error('Failed to read files for AI context', err);
-      }
-      await handleCopyAiReference(cleanPaths);
-    },
-    [handleCopyAiReference, handleCopyText, showToast],
-  );
-
-  const handleCopyMcpConfig = useCallback(async (): Promise<boolean> => {
-    const mcpBin = appBundlePath
-      ? `${appBundlePath}/Contents/MacOS/velo-mcp`
-      : '/Applications/Velo.app/Contents/MacOS/velo-mcp';
-    const ok = await handleCopyText(buildVeloMcpConfigJson(mcpBin));
-    if (ok) {
-      showToast('已复制 velo-mcp 配置 JSON');
-    }
-    return ok;
-  }, [appBundlePath, handleCopyText, showToast]);
 
   const {
     showContextMenu: showFilesContextMenu,
@@ -647,8 +706,12 @@ function App() {
     toggleQuickLook,
     handleContextMenuTrashRequest,
     handleOpenPath,
-    (paths) => {
-      void handleCopyAiReference(paths);
+    {
+      onTogglePin: handleTogglePin,
+      isPathPinned: checkPathPinned,
+      onCopyImage: (path) => {
+        void handleCopyImage(path);
+      },
     },
   );
 
@@ -660,8 +723,12 @@ function App() {
     undefined,
     handleContextMenuTrashRequest,
     handleOpenPath,
-    (paths) => {
-      void handleCopyAiReference(paths);
+    {
+      onTogglePin: handleTogglePin,
+      isPathPinned: checkPathPinned,
+      onCopyImage: (path) => {
+        void handleCopyImage(path);
+      },
     },
   );
 
@@ -732,11 +799,39 @@ function App() {
     }
   }, [browseAllInEmptyQuery, searchInputValue]);
 
+  const prevQuickHomeEnabledRef = useRef(searchPrefs.quickHomeEnabled);
+  useEffect(() => {
+    const wasEnabled = prevQuickHomeEnabledRef.current;
+    prevQuickHomeEnabledRef.current = searchPrefs.quickHomeEnabled;
+    if (
+      wasEnabled &&
+      !searchPrefs.quickHomeEnabled &&
+      searchParams.query.trim() === '' &&
+      (!searchParams.directoryScopeOpen || searchParams.directoryQuery.trim() === '')
+    ) {
+      queueSearch('', { immediate: true, force: true });
+    }
+  }, [
+    queueSearch,
+    searchParams.directoryQuery,
+    searchParams.directoryScopeOpen,
+    searchParams.query,
+    searchPrefs.quickHomeEnabled,
+  ]);
+
   const openResultByIndex = useCallback(
     (index: number) => {
-      if (index < 0 || index >= effectiveResults.length) return;
+      if (index < 0) return;
+      if (effectiveViewMode === 'projects') {
+        const groupedPath = projectQuickOpenPathsRef.current[index];
+        if (groupedPath) {
+          handleOpenPath(groupedPath);
+        }
+        return;
+      }
+      if (index >= effectiveResults.length) return;
       const cachedPath =
-        viewMode === 'grid'
+        effectiveViewMode === 'grid'
           ? gridResolvedItemsRef.current[index]?.path
           : virtualListRef.current?.getItem(index)?.path;
       if (cachedPath) {
@@ -759,10 +854,13 @@ function App() {
         })
         .catch(() => {});
     },
-    [effectiveResults, handleOpenPath, viewMode],
+    [effectiveResults, effectiveViewMode, handleOpenPath],
   );
 
   const handleQuickLaunch = useCallback(() => {
+    if (searchPrefs.launchInLauncherMode) {
+      setLayoutMode('launcher');
+    }
     if (searchPrefs.clearOnQuickLaunch) {
       if (activeTab === 'events') {
         setEventFilterQuery('');
@@ -770,7 +868,13 @@ function App() {
         submitFilesQuery('', { immediate: true });
       }
     }
-  }, [activeTab, searchPrefs.clearOnQuickLaunch, setEventFilterQuery, submitFilesQuery]);
+  }, [
+    activeTab,
+    searchPrefs.clearOnQuickLaunch,
+    searchPrefs.launchInLauncherMode,
+    setEventFilterQuery,
+    submitFilesQuery,
+  ]);
 
   useAppWindowListeners({
     activeTab,
@@ -838,7 +942,41 @@ function App() {
     }
   }, [clearSelection, showQuickHome]);
 
-  // Velo workspace global shortcuts, overlay isolation (P2-3), Cmd+1..9 quick open, and grid keyboard nav (P1-7).
+  // Fetch zero-I/O in-memory results summary (folder count + known total size) for status bar.
+  useEffect(() => {
+    if (
+      activeTab !== 'files' ||
+      showQuickHome ||
+      displayState !== 'results' ||
+      effectiveResults.length === 0 ||
+      typeof invoke !== 'function'
+    ) {
+      resultsSummarySeqRef.current += 1;
+      setResultsSummary(null);
+      return;
+    }
+
+    const seq = resultsSummarySeqRef.current + 1;
+    resultsSummarySeqRef.current = seq;
+    void Promise.resolve(
+      invoke<ResultsSummaryPayload>('get_results_summary', {
+        results: effectiveResults,
+      }),
+    )
+      .then((summary) => {
+        if (resultsSummarySeqRef.current !== seq) return;
+        if (summary && typeof summary.totalCount === 'number') {
+          setResultsSummary(summary);
+        }
+      })
+      .catch(() => {
+        if (resultsSummarySeqRef.current === seq) {
+          setResultsSummary(null);
+        }
+      });
+  }, [activeTab, displayState, effectiveResults, effectiveResultsVersion, showQuickHome]);
+
+  // Velo workspace global shortcuts, overlay isolation (P2-3), Cmd+1..9 quick open, Tab launcher expand, and grid keyboard nav.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const isModalOverlayOpen = isPreferencesOpen || showFullDiskAccessOverlay;
@@ -864,7 +1002,6 @@ function App() {
         ((key === 'k' && !event.shiftKey) ||
           (key === 'i' && !event.shiftKey) ||
           (key === 'm' && event.shiftKey) ||
-          (key === 'a' && event.shiftKey && !isEditableElement(event.target)) ||
           isQuickOpenDigit ||
           isTabSwitch);
 
@@ -894,19 +1031,41 @@ function App() {
         return;
       }
 
+      // In Launcher HUD mode, pressing Tab smoothly expands into the full Workbench
+      // (unless syntax suggestion popover is open and handling Tab completion).
+      if (
+        layoutMode === 'launcher' &&
+        event.key === 'Tab' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !document.querySelector('.velo-suggest-popover')
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        setLayoutMode('workbench');
+        return;
+      }
+
       if (isVeloGlobalShortcut) {
         if (isQuickOpenDigit) {
           if (activeTab !== 'files') return;
           const idx = Number(event.key) - 1;
           if (showQuickHome) {
-            const target = recentFiles[idx];
-            if (!target) return;
+            const targetPath = quickHomeLaunchPaths[idx];
+            if (!targetPath) return;
             event.preventDefault();
             event.stopPropagation();
-            handleOpenPath(target.path);
+            handleOpenPath(targetPath);
             return;
           }
-          if (displayState !== 'results' || idx >= effectiveResults.length) return;
+          if (displayState !== 'results') return;
+          if (effectiveViewMode === 'projects') {
+            if (idx >= projectQuickOpenPathsRef.current.length) return;
+          } else if (idx >= effectiveResults.length) {
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           openResultByIndex(idx);
@@ -921,11 +1080,7 @@ function App() {
         } else if (key === 'i' && !event.shiftKey) {
           setInspectorOpen((prev) => !prev);
         } else if (key === 'm' && event.shiftKey) {
-          setLayoutMode((prev) => (prev === 'workbench' ? 'compact' : 'workbench'));
-        } else if (key === 'a' && event.shiftKey) {
-          if (activeTab === 'files' && !showQuickHome && selectedPaths.length > 0) {
-            void handleCopyAiReference(selectedPaths);
-          }
+          setLayoutMode((prev) => (prev === 'workbench' ? 'launcher' : 'workbench'));
         } else if (isTabSwitch) {
           const isFirst = event.code === 'Digit1' || event.key === '1' || event.key === '!';
           onTabChange(isFirst ? 'files' : 'events');
@@ -933,12 +1088,33 @@ function App() {
         return;
       }
 
-      // Grid-mode keyboard navigation (P1-7) — works independently of unmounted VirtualList.
+      // Enter opens selected results in ALL files result views (List / Launcher / Grid / Projects).
       if (
         activeTab === 'files' &&
         !showQuickHome &&
         displayState === 'results' &&
-        viewMode === 'grid' &&
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableElement(event.target) &&
+        !isInteractiveButton(event.target)
+      ) {
+        if (selectedPaths.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          selectedPaths.forEach((p) => handleOpenPath(p));
+        }
+        return;
+      }
+
+      // Grid & Projects-mode keyboard navigation (P1-3 / P1-7) — works independently of unmounted VirtualList.
+      if (
+        activeTab === 'files' &&
+        !showQuickHome &&
+        displayState === 'results' &&
+        (effectiveViewMode === 'grid' || effectiveViewMode === 'projects') &&
         !event.metaKey &&
         !event.ctrlKey &&
         !event.altKey &&
@@ -958,20 +1134,12 @@ function App() {
           return;
         }
 
-        if (event.key === 'Enter' && !event.shiftKey) {
-          if (selectedPaths.length > 0) {
-            event.preventDefault();
-            event.stopPropagation();
-            selectedPaths.forEach((p) => handleOpenPath(p));
-          }
-          return;
-        }
-
         if (
-          event.key === 'ArrowLeft' ||
-          event.key === 'ArrowRight' ||
-          event.key === 'ArrowUp' ||
-          event.key === 'ArrowDown'
+          effectiveViewMode === 'grid' &&
+          (event.key === 'ArrowLeft' ||
+            event.key === 'ArrowRight' ||
+            event.key === 'ArrowUp' ||
+            event.key === 'ArrowDown')
         ) {
           event.preventDefault();
           event.stopPropagation();
@@ -1039,19 +1207,19 @@ function App() {
     commandPaletteOpen,
     displayState,
     effectiveResults.length,
+    effectiveViewMode,
     focusSearchInput,
-    handleCopyAiReference,
     handleOpenPath,
     handleRowSelect,
     isPreferencesOpen,
+    layoutMode,
     onTabChange,
     openResultByIndex,
-    recentFiles,
+    quickHomeLaunchPaths,
     selectedPaths,
     showFullDiskAccessOverlay,
     showQuickHome,
     triggerQuickLook,
-    viewMode,
   ]);
 
   const onToggleCaseSensitive = useCallback(
@@ -1098,14 +1266,14 @@ function App() {
       if (activeTab !== 'files') {
         onTabChange('files');
       }
-      submitFilesQuery(nextQuery, { immediate: true });
       if (options !== undefined) {
         const nextDir = options.directoryQuery?.trim() ?? '';
-        queueDirectoryScopeOpen(nextDir.length > 0);
-        queueDirectorySearch(nextDir, { immediate: true });
+        applyQueryAndDirectory(nextQuery, nextDir, { immediate: true });
+      } else {
+        submitFilesQuery(nextQuery, { immediate: true });
       }
     },
-    [activeTab, onTabChange, queueDirectoryScopeOpen, queueDirectorySearch, submitFilesQuery],
+    [activeTab, applyQueryAndDirectory, onTabChange, submitFilesQuery],
   );
 
   const handleScopeDirectory = useCallback(
@@ -1114,11 +1282,10 @@ function App() {
         onTabChange('files');
       }
       const formatted = formatDirectoryScopeQuery(directoryPath);
-      queueDirectoryScopeOpen(formatted.length > 0);
-      queueDirectorySearch(formatted, { immediate: true });
+      applyDirectoryScope(formatted, { immediate: true });
       focusSearchInput();
     },
-    [activeTab, focusSearchInput, onTabChange, queueDirectoryScopeOpen, queueDirectorySearch],
+    [activeTab, applyDirectoryScope, focusSearchInput, onTabChange],
   );
 
   const handleSaveSearch = useCallback(
@@ -1176,6 +1343,7 @@ function App() {
     const res = await invoke<TrashResult>('move_to_trash', { paths: [...paths] });
     if (res?.trashed?.length) {
       setFrecencyRecords(removeFrecencyPaths(res.trashed));
+      setPinnedItems(removePinnedPaths(res.trashed));
     }
     return res;
   }, []);
@@ -1303,7 +1471,7 @@ function App() {
   const caseSensitiveLabel = t('search.options.caseSensitive');
   const directoryScopeLabel = t('search.options.directoryScope');
   const searchPlaceholder =
-    activeTab === 'files' ? t('search.placeholder.files') : t('search.placeholder.events');
+    activeTab === 'events' ? t('search.placeholder.events') : t('search.placeholder.files');
   const directorySearchPlaceholder = t('search.placeholder.directory');
   const searchAriaLabel = t('search.aria.searchInput');
   const permissionSteps = [
@@ -1316,11 +1484,19 @@ function App() {
     isSearchFocused ? ' results-container--search-focused' : ''
   }`;
   const mainContainerClassName = `container${
-    layoutMode === 'compact' ? ' container--compact' : ''
+    layoutMode === 'launcher' ? ' container--launcher' : ''
   }`;
   const showInspector =
     activeTab === 'files' && !showQuickHome && layoutMode === 'workbench' && inspectorOpen;
   const activePreviewPath = selectedPaths.length > 0 ? selectedPaths[0] : null;
+  const isPrimarySelectedPinned = activePreviewPath
+    ? isPathPinned(pinnedItems, activePreviewPath)
+    : false;
+  const handleBrowseAllFiles = useCallback(() => {
+    setBrowseAllInEmptyQuery(true);
+    queueSearch('', { immediate: true, force: true });
+  }, [queueSearch]);
+  const effectiveRowHeight = layoutMode === 'launcher' ? 38 : ROW_HEIGHT;
 
   return (
     <>
@@ -1371,9 +1547,12 @@ function App() {
               onViewModeChange={setViewMode}
               onToggleInspector={() => setInspectorOpen((prev) => !prev)}
               onToggleLayoutMode={() =>
-                setLayoutMode((prev) => (prev === 'workbench' ? 'compact' : 'workbench'))
+                setLayoutMode((prev) => (prev === 'workbench' ? 'launcher' : 'workbench'))
               }
               onOpenCommandPalette={openCommandPalette}
+              cleanModeEnabled={searchPrefs.cleanModeEnabled}
+              noiseHiddenCount={noiseHiddenCount}
+              onToggleCleanMode={() => setCleanModeEnabled(!searchPrefs.cleanModeEnabled)}
             />
           ) : null}
           {updater.updateInfo &&
@@ -1455,6 +1634,7 @@ function App() {
               ) : showQuickHome ? (
                 <QuickHomePanel
                   recentFiles={recentFiles}
+                  pinnedItems={pinnedItems}
                   quickScopes={quickScopes}
                   savedSearches={savedSearches}
                   scannedFiles={scannedFiles}
@@ -1462,7 +1642,8 @@ function App() {
                   onRevealInFinder={handleRevealInFinder}
                   onScopeDirectory={handleScopeDirectory}
                   onApplyPreset={(q, dir) => handleApplyQueryFromBar(q, { directoryQuery: dir })}
-                  onBrowseAllFiles={() => setBrowseAllInEmptyQuery(true)}
+                  onBrowseAllFiles={handleBrowseAllFiles}
+                  onTogglePin={handleTogglePin}
                 />
               ) : (
                 <FilesTabContent
@@ -1477,7 +1658,7 @@ function App() {
                   results={effectiveResults}
                   dataResultsVersion={resultsVersion}
                   displayedResultsVersion={effectiveResultsVersion}
-                  rowHeight={ROW_HEIGHT}
+                  rowHeight={effectiveRowHeight}
                   overscan={OVERSCAN_ROW_COUNT}
                   renderRow={renderRow}
                   onScrollSync={handleHorizontalSync}
@@ -1485,7 +1666,8 @@ function App() {
                   onSortToggle={handleSortToggle}
                   sortDisabled={sortButtonsDisabled}
                   sortDisabledTooltip={sortDisabledTooltip}
-                  viewMode={viewMode}
+                  viewMode={layoutMode === 'launcher' ? 'list' : viewMode}
+                  hideColumnHeader={layoutMode === 'launcher'}
                   selectedIndices={selectedIndexSet}
                   activeIndex={activeRowIndex}
                   selectedPathsForDrag={selectedPaths}
@@ -1494,6 +1676,10 @@ function App() {
                   onGridContextMenu={handleRowContextMenu}
                   onGridItemsResolved={setGridResolvedItems}
                   deferGridFetch={isSmartRankingPending}
+                  onScopeDirectory={handleScopeDirectory}
+                  onOpenInTerminal={handleOpenInTerminal}
+                  onCopyPaths={(paths) => void handleCopyPaths(paths)}
+                  onProjectQuickOpenPathsChange={handleProjectQuickOpenPathsChange}
                 />
               )}
             </div>
@@ -1512,27 +1698,54 @@ function App() {
               onScopeDirectory={handleScopeDirectory}
               onTrash={handleTrashFiles}
               onTrashed={handleTrashed}
+              isPinned={isPrimarySelectedPinned}
+              onTogglePin={handleTogglePin}
+              onCopyImage={handleCopyImage}
             />
           ) : null}
         </div>
 
-        <StatusBar
-          scannedFiles={scannedFiles}
-          processedEvents={processedEvents}
-          lifecycleState={lifecycleState}
-          searchDurationMs={durationMs}
-          resultCount={resultCount}
-          activeTab={activeTab}
-          onTabChange={onTabChange}
-          onRequestRescan={requestRescan}
-          rescanErrorCount={rescanErrors}
-        />
+        {layoutMode === 'launcher' ? (
+          <div className="velo-launcher-hints" role="note" aria-label="快捷键提示">
+            <span className="velo-launcher-hints__item">
+              <kbd>↵</kbd> 打开
+            </span>
+            <span className="velo-launcher-hints__item">
+              <kbd>Space</kbd> 预览
+            </span>
+            <span className="velo-launcher-hints__item">
+              <kbd>⌘1–9</kbd> 直达
+            </span>
+            <span className="velo-launcher-hints__item">
+              <kbd>⌘R</kbd> 访达
+            </span>
+            <span className="velo-launcher-hints__item">
+              <kbd>Tab</kbd> 展开工作台
+            </span>
+            <span className="velo-launcher-hints__item">
+              <kbd>Esc</kbd> 隐身
+            </span>
+          </div>
+        ) : (
+          <StatusBar
+            scannedFiles={scannedFiles}
+            processedEvents={processedEvents}
+            lifecycleState={lifecycleState}
+            searchDurationMs={durationMs}
+            resultCount={resultCount}
+            resultsSummary={resultsSummary}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            onRequestRescan={requestRescan}
+            rescanErrorCount={rescanErrors}
+          />
+        )}
       </main>
 
       <CommandPalette
         open={commandPaletteOpen}
         onClose={closeCommandPalette}
-        selectedPaths={selectedPaths}
+        selectedPaths={activeSelectedPaths}
         initialTrashConfirmPaths={paletteTrashPaths}
         editors={availableEditors}
         viewMode={viewMode}
@@ -1548,14 +1761,21 @@ function App() {
         onOpenInEditor={handleOpenInEditor}
         onCopyFiles={handleCopyFiles}
         onCopyText={handleCopyText}
-        onCopyAiReference={handleCopyAiReference}
-        onCopyAiCodeContext={handleCopyAiCodeContext}
+        onCopyImage={(path) => void handleCopyImage(path)}
+        isPrimarySelectedPinned={isPrimarySelectedPinned}
+        onTogglePin={handleTogglePin}
+        cleanModeEnabled={searchPrefs.cleanModeEnabled}
+        onToggleCleanMode={() => setCleanModeEnabled(!searchPrefs.cleanModeEnabled)}
         onTrashFiles={handleTrashFiles}
         onTrashed={handleTrashed}
         onToggleLayoutMode={() =>
-          setLayoutMode((prev) => (prev === 'workbench' ? 'compact' : 'workbench'))
+          setLayoutMode((prev) => (prev === 'workbench' ? 'launcher' : 'workbench'))
         }
-        onToggleViewMode={() => setViewMode((prev) => (prev === 'list' ? 'grid' : 'list'))}
+        onToggleViewMode={() =>
+          setViewMode((prev) =>
+            prev === 'list' ? 'grid' : prev === 'grid' ? 'projects' : 'list',
+          )
+        }
         onToggleInspector={() => setInspectorOpen((prev) => !prev)}
         onSetTheme={handleSetTheme}
         onApplyPreset={(q, dir) => handleApplyQueryFromBar(q, { directoryQuery: dir })}
@@ -1592,6 +1812,10 @@ function App() {
         availableEditors={availableEditors}
         layoutMode={layoutMode}
         onLayoutModeChange={setLayoutMode}
+        launchInLauncherMode={searchPrefs.launchInLauncherMode}
+        onLaunchInLauncherModeChange={setLaunchInLauncherMode}
+        cleanModeEnabled={searchPrefs.cleanModeEnabled}
+        onCleanModeEnabledChange={setCleanModeEnabled}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         quickLaunchShortcut={searchPrefs.quickLaunchShortcut}
@@ -1614,7 +1838,6 @@ function App() {
         updaterError={updater.error}
         onCheckForUpdates={() => updater.checkForUpdates({ silent: false })}
         onInstallUpdate={updater.installAndRelaunch}
-        onCopyMcpConfig={handleCopyMcpConfig}
       />
       {toastMessage ? (
         <div className="velo-toast" role="status" aria-live="polite">

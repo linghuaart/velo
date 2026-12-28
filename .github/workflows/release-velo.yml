@@ -72,22 +72,5 @@ jobs:
             Included assets:
             - `Velo.app` & branded `.dmg` installer
             - Signed updater archive (`.app.tar.gz`, `.sig`) and `latest.json`
-            - `velo-mcp` standalone binary archive (when present in repository)
           releaseDraft: false
           prerelease: false
-
-      - name: Build and upload velo-mcp release asset
-        if: hashFiles('velo-mcp/Cargo.toml') != ''
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          set -euo pipefail
-          ARCH="$(uname -m)"
-          cargo build --release --manifest-path velo-mcp/Cargo.toml --target-dir target
-          BIN_PATH="target/release/velo-mcp"
-          test -f "$BIN_PATH"
-          ASSET_NAME="velo-mcp-darwin-${ARCH}.tar.gz"
-          tar -C target/release -czf "$ASSET_NAME" velo-mcp
-          gh release upload "$RELEASE_TAG" "$ASSET_NAME" --clobber

@@ -6,12 +6,17 @@ use crate::{
     },
     search_activity,
     sort::{SortEntry, SortStatePayload, rank_entries_smart, sort_entries},
-    window_controls::{activate_main_window_impl, hide_main_window_impl, toggle_main_window_impl},
+    window_controls::{
+        activate_main_window_impl, hide_main_window_impl, set_layout_window_mode_impl,
+        toggle_main_window_impl,
+    },
 };
 use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose};
 use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use crossbeam_channel::{Sender, bounded};
+#[cfg(test)]
+use fswalk::NodeFileType;
 use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::ProtocolObject,
@@ -47,6 +52,8 @@ pub struct SearchOptionsPayload {
     pub case_insensitive: bool,
     #[serde(default = "default_true")]
     pub pinyin_enabled: bool,
+    #[serde(default)]
+    pub clean_mode: bool,
 }
 
 impl Default for SearchOptionsPayload {
@@ -54,6 +61,7 @@ impl Default for SearchOptionsPayload {
         Self {
             case_insensitive: false,
             pinyin_enabled: true,
+            clean_mode: false,
         }
     }
 }
@@ -63,11 +71,13 @@ impl From<SearchOptionsPayload> for SearchOptions {
         SearchOptionsPayload {
             case_insensitive,
             pinyin_enabled,
+            clean_mode,
         }: SearchOptionsPayload,
     ) -> Self {
         SearchOptions {
             case_insensitive,
             pinyin_enabled,
+            clean_mode,
         }
     }
 }
@@ -84,6 +94,14 @@ pub struct SearchJob {
 pub struct NodeInfoRequest {
     pub slab_indices: Vec<SlabIndex>,
     pub response_tx: Sender<Vec<SearchResultNode>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResultsSummaryRequest {
+    pub total_count: usize,
+    pub sampled: bool,
+    pub slab_indices: Vec<SlabIndex>,
+    pub response_tx: Sender<ResultsSummaryPayload>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -121,6 +139,7 @@ pub(crate) fn validate_cold_delete_db_path(db_path: &std::path::Path) -> Result<
 pub struct SearchState {
     search_tx: Sender<SearchJob>,
     node_info_tx: Sender<NodeInfoRequest>,
+    summary_tx: Sender<ResultsSummaryRequest>,
     icon_viewport_tx: Sender<(u64, Vec<SlabIndex>)>,
     rescan_tx: Sender<RescanRequest>,
     watch_config_tx: Sender<WatchConfigUpdate>,
@@ -129,9 +148,11 @@ pub struct SearchState {
 }
 
 impl SearchState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         search_tx: Sender<SearchJob>,
         node_info_tx: Sender<NodeInfoRequest>,
+        summary_tx: Sender<ResultsSummaryRequest>,
         icon_viewport_tx: Sender<(u64, Vec<SlabIndex>)>,
         rescan_tx: Sender<RescanRequest>,
         watch_config_tx: Sender<WatchConfigUpdate>,
@@ -141,6 +162,7 @@ impl SearchState {
         Self {
             search_tx,
             node_info_tx,
+            summary_tx,
             icon_viewport_tx,
             rescan_tx,
             watch_config_tx,
@@ -275,6 +297,18 @@ pub struct SearchResponse {
     pub results: Vec<SlabIndex>,
     pub highlights: Vec<String>,
     pub status_code: u8,
+    pub noise_hidden_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultsSummaryPayload {
+    pub total_count: usize,
+    pub file_count: usize,
+    pub dir_count: usize,
+    pub known_size_bytes: u64,
+    pub metadata_known_count: usize,
+    pub sampled: bool,
 }
 
 impl SearchResponse {
@@ -363,22 +397,105 @@ pub async fn search(
             return Err(format!("Failed to receive search result: {e:?}"));
         }
     }
-    .map(|SearchOutcome { nodes, highlights }| {
-        let (status_code, results) = match nodes {
-            Some(list) => (SearchResponse::OK, list),
-            None => {
-                let version = cancellation_token.version();
-                info!("Search {version} was cancelled");
-                (SearchResponse::CANCELLED, vec![])
+    .map(
+        |SearchOutcome {
+             nodes,
+             highlights,
+             noise_hidden_count,
+         }| {
+            let (status_code, results) = match nodes {
+                Some(list) => (SearchResponse::OK, list),
+                None => {
+                    let version = cancellation_token.version();
+                    info!("Search {version} was cancelled");
+                    (SearchResponse::CANCELLED, vec![])
+                }
+            };
+            SearchResponse {
+                results,
+                highlights,
+                status_code,
+                noise_hidden_count,
             }
+        },
+    )
+    .map_err(|e| format!("Failed to process search result: {e:?}"))
+}
+
+const MAX_RESULTS_SUMMARY_INSPECT: usize = 50_000;
+
+#[cfg(test)]
+fn summarize_result_nodes(total_count: usize, nodes: &[SearchResultNode]) -> ResultsSummaryPayload {
+    let sampled = total_count > MAX_RESULTS_SUMMARY_INSPECT;
+    let mut file_count = 0usize;
+    let mut dir_count = 0usize;
+    let mut known_size_bytes = 0u64;
+    let mut metadata_known_count = 0usize;
+
+    for node in nodes {
+        if let Some(meta) = node.metadata.as_ref() {
+            metadata_known_count += 1;
+            if meta.r#type() == NodeFileType::Dir {
+                dir_count += 1;
+            } else {
+                file_count += 1;
+                let size = meta.size();
+                if size > 0 {
+                    known_size_bytes = known_size_bytes.saturating_add(size as u64);
+                }
+            }
+        }
+    }
+
+    ResultsSummaryPayload {
+        total_count,
+        file_count,
+        dir_count,
+        known_size_bytes,
+        metadata_known_count,
+        sampled,
+    }
+}
+
+#[tauri::command(async)]
+pub fn get_results_summary(
+    results: Vec<SlabIndex>,
+    state: State<'_, SearchState>,
+) -> ResultsSummaryPayload {
+    let total_count = results.len();
+    if total_count == 0 {
+        return ResultsSummaryPayload::default();
+    }
+
+    let sampled = total_count > MAX_RESULTS_SUMMARY_INSPECT;
+    let slab_indices = if sampled {
+        results[..MAX_RESULTS_SUMMARY_INSPECT].to_vec()
+    } else {
+        results
+    };
+    let (response_tx, response_rx) = bounded::<ResultsSummaryPayload>(1);
+    if let Err(e) = state.summary_tx.send(ResultsSummaryRequest {
+        total_count,
+        sampled,
+        slab_indices,
+        response_tx,
+    }) {
+        error!("Failed to send results summary request: {e:?}");
+        return ResultsSummaryPayload {
+            total_count,
+            sampled,
+            ..Default::default()
         };
-        SearchResponse {
-            results,
-            highlights,
-            status_code,
+    }
+
+    response_rx.recv().unwrap_or_else(|e| {
+        error!("Failed to receive results summary: {e:?}");
+        ResultsSummaryPayload {
+            total_count,
+            sampled,
+            ..Default::default()
         }
     })
-    .map_err(|e| format!("Failed to process search result: {e:?}"))
 }
 
 #[tauri::command(async)]
@@ -636,6 +753,11 @@ pub async fn toggle_main_window(app: AppHandle) {
 }
 
 #[tauri::command]
+pub async fn set_layout_window_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    set_layout_window_mode_impl(app, mode).await
+}
+
+#[tauri::command]
 pub async fn set_tray_activation_policy(app: AppHandle, enabled: bool) {
     let app_handle = app.clone();
     if let Err(e) = app.run_on_main_thread(move || {
@@ -730,21 +852,70 @@ mod tests {
         let default_payload = SearchOptionsPayload::default();
         assert!(!default_payload.case_insensitive);
         assert!(default_payload.pinyin_enabled);
+        assert!(!default_payload.clean_mode);
 
         let empty: SearchOptionsPayload = serde_json::from_str("{}").unwrap();
         assert!(!empty.case_insensitive);
         assert!(empty.pinyin_enabled);
+        assert!(!empty.clean_mode);
 
         let ci_only: SearchOptionsPayload =
             serde_json::from_str(r#"{"caseInsensitive": true}"#).unwrap();
         assert!(ci_only.case_insensitive);
         assert!(ci_only.pinyin_enabled);
+        assert!(!ci_only.clean_mode);
 
-        let disabled: SearchOptionsPayload =
-            serde_json::from_str(r#"{"caseInsensitive": true, "pinyinEnabled": false}"#).unwrap();
+        let disabled: SearchOptionsPayload = serde_json::from_str(
+            r#"{"caseInsensitive": true, "pinyinEnabled": false, "cleanMode": true}"#,
+        )
+        .unwrap();
         let converted = SearchOptions::from(disabled);
         assert!(converted.case_insensitive);
         assert!(!converted.pinyin_enabled);
+        assert!(converted.clean_mode);
+    }
+
+    #[test]
+    fn summarize_result_nodes_counts_files_dirs_sizes_and_sampled_flag() {
+        use fswalk::NodeMetadata;
+        use search_cache::SlabNodeMetadataCompact;
+
+        let nodes = vec![
+            SearchResultNode {
+                path: std::path::PathBuf::from("/a"),
+                metadata: SlabNodeMetadataCompact::some(NodeMetadata {
+                    r#type: NodeFileType::Dir,
+                    size: 4096,
+                    ctime: None,
+                    mtime: None,
+                }),
+            },
+            SearchResultNode {
+                path: std::path::PathBuf::from("/a/f1.txt"),
+                metadata: SlabNodeMetadataCompact::some(NodeMetadata {
+                    r#type: NodeFileType::File,
+                    size: 1200,
+                    ctime: None,
+                    mtime: None,
+                }),
+            },
+            SearchResultNode {
+                path: std::path::PathBuf::from("/a/f2.txt"),
+                metadata: SlabNodeMetadataCompact::none(),
+            },
+        ];
+
+        let summary = summarize_result_nodes(3, &nodes);
+        assert_eq!(summary.total_count, 3);
+        assert_eq!(summary.dir_count, 1);
+        assert_eq!(summary.file_count, 1);
+        assert_eq!(summary.known_size_bytes, 1200);
+        assert_eq!(summary.metadata_known_count, 2);
+        assert!(!summary.sampled);
+
+        let sampled_summary = summarize_result_nodes(50_001, &nodes);
+        assert!(sampled_summary.sampled);
+        assert_eq!(sampled_summary.total_count, 50_001);
     }
 
     #[test]

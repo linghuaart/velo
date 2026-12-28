@@ -34,4 +34,14 @@ export type SearchResponsePayload = {
   results: number[];
   highlights?: string[];
   statusCode: SearchStatusCode;
+  noiseHiddenCount?: number;
+};
+
+export type ResultsSummaryPayload = {
+  totalCount: number;
+  fileCount: number;
+  dirCount: number;
+  knownSizeBytes: number;
+  metadataKnownCount: number;
+  sampled: boolean;
 };

@@ -6,6 +6,15 @@ import type { SearchResultItem } from '../types/search';
 import { startNativeFileDrag } from '../utils/drag';
 import { splitPath } from '../utils/path';
 import { hasModifierKey } from '../utils/keyboard';
+import { detectProjectBadge } from '../utils/projectBadge';
+
+function hashProjectBadgeTone(label: string): number {
+  let hash = 0;
+  for (let i = 0; i < label.length; i += 1) {
+    hash = (hash * 31 + label.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash) % 6;
+}
 
 type FileRowProps = {
   item: SearchResultItem;
@@ -47,6 +56,8 @@ export const FileRow = memo(function FileRow({
   const pathParts = splitPath(path);
   const filename = path === '/' ? '' : pathParts.name;
   const directoryPath = pathParts.directory;
+  const projectBadge = detectProjectBadge(path);
+  const badgeTone = projectBadge ? hashProjectBadgeTone(projectBadge) : 0;
 
   const metadata = item.metadata;
   const mtimeSec = metadata?.mtime ?? item.mtime;
@@ -162,6 +173,14 @@ export const FileRow = memo(function FileRow({
           highlightTerms={highlightTerms}
           caseInsensitive={caseInsensitive}
         />
+        {projectBadge ? (
+          <span
+            className={`velo-row-project-badge velo-row-project-badge--t${badgeTone}`}
+            title={`项目：${projectBadge}`}
+          >
+            <span className="velo-row-project-badge__text">{projectBadge}</span>
+          </span>
+        ) : null}
         {quickOpenIndex != null &&
         Number.isInteger(quickOpenIndex) &&
         quickOpenIndex >= 1 &&

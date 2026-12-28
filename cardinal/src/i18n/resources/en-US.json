@@ -61,6 +61,10 @@
       "files": "Files",
       "events": "Events"
     },
+    "summary": {
+      "dirs": "{{formatted}} folders",
+      "partialSize": "~{{size}}"
+    },
     "lifecycle": {
       "Initializing": "Initializing",
       "Updating": "Updating",
@@ -196,9 +200,9 @@
     },
     "mode": {
       "label": "Window mode",
-      "compact": "Compact",
+      "compact": "Launcher",
       "workbench": "Workbench",
-      "toggle": "Toggle compact / workbench mode"
+      "toggle": "Toggle launcher / workbench mode"
     },
     "view": {
       "label": "View",
@@ -242,7 +246,7 @@
         "about": "About & Support"
       },
       "status": {
-        "version": "Velo 1.2.0",
+        "version": "Velo 1.3.0",
         "indexedCount": "{{formatted}} indexed",
         "indexedUnknown": "Fast local index",
         "rescan": "Rescan now",
@@ -255,9 +259,11 @@
         "languageTitle": "Language",
         "languageHint": "Switch the interface language immediately.",
         "layoutModeTitle": "Default window layout",
-        "layoutModeHint": "Choose between the full workbench and compact launcher.",
+        "layoutModeHint": "Choose between the full workbench and Spotlight-style launcher.",
         "layoutWorkbench": "Workbench",
-        "layoutCompact": "Compact",
+        "layoutLauncher": "Launcher",
+        "launchInLauncherModeTitle": "Open in Launcher HUD on global hotkey",
+        "launchInLauncherModeHint": "Summon Velo as a centered Spotlight-style window via global shortcut. Press Tab anytime to expand into the full workbench.",
         "viewModeTitle": "Default result view",
         "viewModeHint": "Switch between detailed rows and thumbnail grid.",
         "viewList": "List",
@@ -268,6 +274,8 @@
         "editorSystemDefault": "System Default"
       },
       "search": {
+        "cleanModeTitle": "Enable Clean Noise Filter by default",
+        "cleanModeHint": "Automatically hides node_modules, .git, system caches, and app internals while keeping work files; bypassed automatically when searching for them.",
         "smartRankingTitle": "Smart relevance ranking",
         "smartRankingHint": "Prioritizes exact matches, recently modified, and frequently opened files without manual sorting.",
         "quickHomeTitle": "Quick home when search is empty",
@@ -318,18 +326,9 @@
         "notesLabel": "Release notes",
         "unavailable": "Auto-update is unavailable in this environment"
       },
-      "mcp": {
-        "title": "AI Coding Local Search Bridge (MCP)",
-        "badge": "velo-mcp",
-        "description": "Connect velo-mcp so Claude Code, Cursor, and T3 Code can search your entire disk in 1ms.",
-        "shortcutLabel": "Copy @file path for AI",
-        "copyConfig": "Copy MCP Config",
-        "copied": "MCP config JSON copied",
-        "copyFailed": "Copy failed — check clipboard permissions"
-      },
       "about": {
         "title": "About & Support",
-        "version": "Velo 1.2.0",
+        "version": "Velo 1.3.0",
         "tagline": "Blazing-fast local search workbench crafted for macOS",
         "pills": {
           "localOnly": "100% Local",
@@ -384,7 +383,7 @@
         "items": {
           "commandPalette": "Command Palette",
           "preview": "Preview Inspector",
-          "toggleLayout": "Compact / Workbench",
+          "toggleLayout": "Launcher / Workbench",
           "quickLook": "Quick Look",
           "revealFinder": "Reveal in Finder",
           "openItem": "Open item",
@@ -460,6 +459,17 @@
       "success_one": "Moved \"{{name}}\" to Trash",
       "success_other": "Moved {{count}} items to Trash",
       "error": "Failed to move to Trash: {{message}}"
+    },
+    "projects": {
+      "title": "Projects",
+      "count": "{{count}} items",
+      "worktreeBadge": "WT",
+      "toggleArtifacts": "Show build artifacts",
+      "hideArtifacts": "Hide build artifacts",
+      "scopeProject": "Scope to project",
+      "copyPaths": "Copy source paths",
+      "empty": "No matching Git projects",
+      "otherFiles": "Other files"
     }
   }
 }

@@ -536,6 +536,7 @@ mod tests {
         let ci_no_pinyin = SearchOptions {
             case_insensitive: true,
             pinyin_enabled: false,
+            ..Default::default()
         };
         assert!(search_paths(&mut cache, "hetong", ci_no_pinyin).is_empty());
         assert!(search_paths(&mut cache, "ht", ci_no_pinyin).is_empty());

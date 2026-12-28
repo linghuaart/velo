@@ -54,17 +54,23 @@ pub struct SearchOutcome {
     /// `Some(vec![])` means completed search with zero matches.
     pub nodes: Option<Vec<SlabIndex>>,
     pub highlights: Vec<String>,
+    pub noise_hidden_count: usize,
 }
 
 impl SearchOutcome {
     fn new(nodes: Option<Vec<SlabIndex>>, highlights: Vec<String>) -> Self {
-        Self { nodes, highlights }
+        Self {
+            nodes,
+            highlights,
+            noise_hidden_count: 0,
+        }
     }
 
     fn cancelled() -> Self {
         Self {
             nodes: None,
             highlights: vec![],
+            noise_hidden_count: 0,
         }
     }
 
@@ -76,10 +82,12 @@ impl SearchOutcome {
         let SearchOutcome {
             nodes: primary_nodes,
             highlights: primary_highlights,
+            noise_hidden_count: primary_hidden,
         } = self;
         let SearchOutcome {
             nodes: secondary_nodes,
             highlights: secondary_highlights,
+            noise_hidden_count: secondary_hidden,
         } = other;
 
         let (Some(primary_nodes), Some(secondary_nodes)) = (primary_nodes, secondary_nodes) else {
@@ -89,7 +97,11 @@ impl SearchOutcome {
         let merged_nodes = Self::merge_preserve_order(primary_nodes, secondary_nodes);
         let merged_highlights =
             Self::merge_preserve_order(primary_highlights, secondary_highlights);
-        Self::new(Some(merged_nodes), merged_highlights)
+        Self {
+            nodes: Some(merged_nodes),
+            highlights: merged_highlights,
+            noise_hidden_count: primary_hidden.max(secondary_hidden),
+        }
     }
 
     fn merge_preserve_order<T>(lhs: Vec<T>, rhs: Vec<T>) -> Vec<T>
@@ -155,16 +167,6 @@ impl SearchCache {
         let name_index = NameIndex::construct_name_pool(name_index);
         let slab = FileNodes::new(path, ignore_paths, include_paths, slab, slab_root);
         Self::new(slab, last_event_id, rescan_count, name_index, cancel)
-    }
-
-    /// Decode a persistent snapshot exactly once, accepting whatever watch root and ignore/include
-    /// rules are stored in the file (intended for read-only consumers such as `velo-mcp`).
-    pub fn try_read_persistent_cache_any(
-        cache_path: &Path,
-        cancel: &'static AtomicBool,
-    ) -> Result<Self> {
-        let storage = read_cache_from_file(cache_path)?;
-        Ok(Self::from_persistent_storage(storage, cancel))
     }
 
     /// The `path` is the root path of the constructed cache and fsevent watch path.
@@ -383,17 +385,39 @@ impl SearchCache {
         match (&query.directory_query, &query.query) {
             // Both fields are active: resolve folder scope first, then use that
             // descendant set as the base for the normal file search.
-            (Some(directory_query), Some(query)) => self.search_with_directory_scope(
-                directory_query,
-                query,
-                options,
-                cancellation_token,
-            ),
+            (Some(directory_query), Some(query_str)) => {
+                let outcome = self.search_with_directory_scope(
+                    directory_query,
+                    query_str,
+                    options,
+                    cancellation_token,
+                )?;
+                Ok(self.apply_clean_mode_if_enabled(
+                    outcome,
+                    Some(directory_query.as_str()),
+                    Some(query_str.as_str()),
+                    options,
+                    cancellation_token,
+                ))
+            }
             // Only the main search box is active: keep the existing single-pass behavior.
-            (None, Some(query)) => self.search_with_options(query, options, cancellation_token),
+            (None, Some(query_str)) => {
+                self.search_with_options(query_str, options, cancellation_token)
+            }
             // Only the folder scope box is active: run a single-pass folder-only search.
             (Some(directory_query), None) => {
-                self.search_folder_with_options(directory_query, options, cancellation_token)
+                let outcome = self.search_folder_with_options(
+                    directory_query,
+                    options,
+                    cancellation_token,
+                )?;
+                Ok(self.apply_clean_mode_if_enabled(
+                    outcome,
+                    Some(directory_query.as_str()),
+                    None,
+                    options,
+                    cancellation_token,
+                ))
             }
             // No user input: return the existing empty-query result set directly.
             (None, None) => Ok(self
@@ -409,7 +433,14 @@ impl SearchCache {
         options: SearchOptions,
         cancellation_token: CancellationToken,
     ) -> Result<SearchOutcome> {
-        self.search_with_options_base(line, None, options, cancellation_token)
+        let outcome = self.search_with_options_base(line, None, options, cancellation_token)?;
+        Ok(self.apply_clean_mode_if_enabled(
+            outcome,
+            None,
+            Some(line),
+            options,
+            cancellation_token,
+        ))
     }
 
     fn search_folder_with_options(
@@ -490,7 +521,11 @@ impl SearchCache {
             return Ok(SearchOutcome::cancelled());
         }
 
-        let SearchOutcome { nodes, highlights } = outcome;
+        let SearchOutcome {
+            nodes,
+            highlights,
+            noise_hidden_count: _,
+        } = outcome;
         let Some(nodes) = nodes else {
             return Ok(SearchOutcome::cancelled());
         };
@@ -521,6 +556,7 @@ impl SearchCache {
         let SearchOutcome {
             nodes: scope_nodes,
             highlights: scope_highlights,
+            noise_hidden_count: _,
         } = scope;
         let Some(scope_nodes) = scope_nodes else {
             return Ok(SearchOutcome::cancelled());
@@ -531,6 +567,7 @@ impl SearchCache {
         let SearchOutcome {
             nodes: primary_nodes,
             highlights: primary_highlights,
+            noise_hidden_count: _,
         } = primary;
         let Some(primary_nodes) = primary_nodes else {
             return Ok(SearchOutcome::cancelled());
@@ -559,23 +596,130 @@ impl SearchCache {
         let mut result = self.evaluate_expr(&optimized.expr, base, options, cancellation_token)?;
         if allow_fuzzy_fallback
             && let Some(ref mut found) = result
-            && found.is_empty()
             && !base.is_some_and(Vec::is_empty)
             && options.case_insensitive
             && !line.trim().contains('"')
-            && let Expr::Term(Term::Word(word)) = &optimized.expr
-            && word.len() >= 3
-            && word.bytes().all(|b| b.is_ascii_alphanumeric())
-            && !word.contains(['*', '?', '/'])
         {
-            let Some(fuzzy_nodes) = self.evaluate_fuzzy_fallback(word, base, cancellation_token)?
-            else {
-                return Ok(SearchOutcome::cancelled());
-            };
-            *found = fuzzy_nodes;
+            if found.len() < 15 && matches!(&optimized.expr, Expr::And(_)) {
+                let Some(path_nodes) = self.evaluate_path_aware_and_fallback(
+                    &optimized.expr,
+                    base,
+                    options,
+                    cancellation_token,
+                )?
+                else {
+                    return Ok(SearchOutcome::cancelled());
+                };
+                if !path_nodes.is_empty() {
+                    let mut seen: HashSet<SlabIndex> = found.iter().copied().collect();
+                    for idx in path_nodes {
+                        if seen.insert(idx) {
+                            found.push(idx);
+                        }
+                    }
+                }
+            } else if found.is_empty()
+                && let Expr::Term(Term::Word(word)) = &optimized.expr
+                && word.len() >= 3
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+                && !word.contains(['*', '?', '/'])
+            {
+                let Some(fuzzy_nodes) =
+                    self.evaluate_fuzzy_fallback(word, base, cancellation_token)?
+                else {
+                    return Ok(SearchOutcome::cancelled());
+                };
+                *found = fuzzy_nodes;
+            }
         }
         info!("Search time: {:?}", search_time.elapsed());
         Ok(SearchOutcome::new(result, highlights))
+    }
+
+    fn apply_clean_mode_if_enabled(
+        &self,
+        mut outcome: SearchOutcome,
+        directory_query: Option<&str>,
+        query: Option<&str>,
+        options: SearchOptions,
+        token: CancellationToken,
+    ) -> SearchOutcome {
+        if !options.clean_mode {
+            return outcome;
+        }
+        let has_active_query = query.is_some_and(|q| !q.trim().is_empty())
+            || directory_query.is_some_and(|d| !d.trim().is_empty());
+        if !has_active_query {
+            return outcome;
+        }
+        if query_mentions_noise_keyword(query) || query_mentions_noise_keyword(directory_query) {
+            return outcome;
+        }
+        let Some(ref nodes) = outcome.nodes else {
+            return outcome;
+        };
+        if nodes.is_empty() {
+            return outcome;
+        }
+
+        let before_len = nodes.len();
+        let mut filtered = Vec::with_capacity(before_len.min(16_384));
+        for (i, &idx) in nodes.iter().enumerate() {
+            if token.is_cancelled_sparse(i).is_none() {
+                return SearchOutcome::cancelled();
+            }
+            if !self.is_noisy_node_chain(idx) {
+                filtered.push(idx);
+            }
+        }
+
+        // Safety fallback: never turn a non-empty result set into a false empty screen.
+        if filtered.is_empty() {
+            outcome.noise_hidden_count = 0;
+            return outcome;
+        }
+
+        outcome.noise_hidden_count = before_len - filtered.len();
+        outcome.nodes = Some(filtered);
+        outcome
+    }
+
+    fn is_noisy_node_chain(&self, index: SlabIndex) -> bool {
+        let mut current = Some(index);
+        let mut prev1: Option<&str> = None;
+        let mut prev2: Option<&str> = None;
+
+        while let Some(node_idx) = current {
+            let node = &self.file_nodes[node_idx];
+            let name = node.name();
+            let parent = node.parent();
+
+            if is_noise_dir_component(name) {
+                return true;
+            }
+
+            if name.eq_ignore_ascii_case("contents")
+                && let Some(parent_idx) = parent
+                && is_macos_bundle_name(self.file_nodes[parent_idx].name())
+            {
+                return true;
+            }
+
+            if name.eq_ignore_ascii_case("private")
+                && prev1.is_some_and(|p| p.eq_ignore_ascii_case("var"))
+                && prev2.is_some_and(|p| p.eq_ignore_ascii_case("folders"))
+            {
+                return true;
+            }
+
+            prev2 = prev1;
+            prev1 = Some(name);
+            current = parent;
+        }
+
+        false
     }
 
     // Why this exists:
@@ -950,6 +1094,34 @@ impl SearchCache {
         self.expand_file_nodes_inner::<true>(nodes)
     }
 
+    /// Summarizes cached in-memory slab metadata without path allocation or filesystem I/O.
+    /// Returns `(file_count, dir_count, known_size_bytes, metadata_known_count)`.
+    pub fn summarize_cached_nodes(&self, nodes: &[SlabIndex]) -> (usize, usize, u64, usize) {
+        let mut file_count = 0usize;
+        let mut dir_count = 0usize;
+        let mut known_size_bytes = 0u64;
+        let mut metadata_known_count = 0usize;
+
+        for &node_index in nodes {
+            if let Some(node) = self.file_nodes.get(node_index)
+                && let Some(meta) = node.metadata.as_ref()
+            {
+                metadata_known_count += 1;
+                if meta.r#type() == fswalk::NodeFileType::Dir {
+                    dir_count += 1;
+                } else {
+                    file_count += 1;
+                    let size = meta.size();
+                    if size > 0 {
+                        known_size_bytes = known_size_bytes.saturating_add(size as u64);
+                    }
+                }
+            }
+        }
+
+        (file_count, dir_count, known_size_bytes, metadata_known_count)
+    }
+
     fn expand_file_nodes_inner<const FETCH_META: bool>(
         &mut self,
         nodes: &[SlabIndex],
@@ -1182,6 +1354,81 @@ impl SearchCache {
 }
 
 pub static NAME_POOL: LazyLock<NamePool> = LazyLock::new(NamePool::new);
+
+const CLEAN_MODE_BYPASS_KEYWORDS: &[&str] = &[
+    "node_modules",
+    ".git",
+    ".hg",
+    ".svn",
+    "cache",
+    "deriveddata",
+    "__pycache__",
+    ".venv",
+    ".app/contents",
+    ".framework/contents",
+    "worktree-checkouts",
+    ".next",
+    ".turbo",
+    ".npm",
+    ".pnpm-store",
+    ".gradle",
+    "crashpad",
+    "indexeddb",
+    "/private/var/folders",
+];
+
+fn query_mentions_noise_keyword(raw: Option<&str>) -> bool {
+    let Some(text) = raw else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    CLEAN_MODE_BYPASS_KEYWORDS
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+fn is_noise_dir_component(name: &str) -> bool {
+    const NOISE_DIRS: &[&str] = &[
+        "node_modules",
+        ".git",
+        ".hg",
+        ".svn",
+        "deriveddata",
+        "__pycache__",
+        ".venv",
+        ".cache",
+        ".npm",
+        ".pnpm-store",
+        ".gradle",
+        ".next",
+        ".turbo",
+        "caches",
+        "code cache",
+        "gpucache",
+        "dawncache",
+        "crashpad",
+        "worktree-checkouts",
+        "blob_storage",
+        "indexeddb",
+        "local storage",
+        "session storage",
+        "service worker",
+    ];
+    NOISE_DIRS.iter().any(|dir| name.eq_ignore_ascii_case(dir))
+}
+
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    haystack.len() >= suffix.len()
+        && haystack.is_char_boundary(haystack.len() - suffix.len())
+        && haystack[haystack.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+fn is_macos_bundle_name(name: &str) -> bool {
+    ends_with_ignore_ascii_case(name, ".app")
+        || ends_with_ignore_ascii_case(name, ".framework")
+        || ends_with_ignore_ascii_case(name, ".xctest")
+        || ends_with_ignore_ascii_case(name, ".bundle")
+}
 
 fn require_folder_expr(expr: Expr) -> Expr {
     let folder_filter = Expr::Term(Term::Filter(Filter {
@@ -4628,5 +4875,220 @@ mod tests {
             dir_scope.is_empty(),
             "expected directory_query=\"pckj\" to return empty, got {dir_scope:?}"
         );
+    }
+
+    #[test]
+    fn test_path_aware_and_fallback_matches_cross_path_pinyin_and_filters() {
+        let temp_dir = TempDir::new("test_path_aware_and").unwrap();
+        let root = temp_dir.path();
+        fs::create_dir_all(root.join("Users/dev/cardinal/src")).unwrap();
+        fs::create_dir_all(root.join("项目管理/2026")).unwrap();
+        fs::create_dir_all(root.join("微信文件/2026")).unwrap();
+        fs::write(root.join("Users/dev/cardinal/src/App.tsx"), b"app").unwrap();
+        fs::write(root.join("Users/dev/cardinal/src/App.ts"), b"app-ts").unwrap();
+        fs::write(root.join("Users/dev/cardinal/src/cardinal_app.tsx"), b"exact").unwrap();
+        fs::write(root.join("项目管理/2026/预算合同.pdf"), b"ht").unwrap();
+        fs::write(root.join("微信文件/2026/项目合同.docx"), b"wx").unwrap();
+
+        let mut cache = SearchCache::walk_fs(root);
+        let ci_opts = SearchOptions {
+            case_insensitive: true,
+            pinyin_enabled: true,
+            clean_mode: false,
+        };
+
+        let search_paths = |cache: &mut SearchCache, q: &str, opts: SearchOptions| -> Vec<String> {
+            let outcome = cache
+                .search_query_with_options(
+                    SearchQuery {
+                        directory_query: None,
+                        query: Some(q.to_string()),
+                    },
+                    opts,
+                    CancellationToken::noop(),
+                )
+                .expect("search should succeed");
+            let indices = outcome.nodes.expect("noop token should not cancel");
+            cache
+                .expand_file_nodes(&indices)
+                .into_iter()
+                .map(|n| n.path.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        // `cardinal app` finds App.tsx via path-aware fallback, while keeping exact filename-AND first
+        let paths = search_paths(&mut cache, "cardinal app", ci_opts);
+        assert!(
+            paths[0].ends_with("/cardinal_app.tsx"),
+            "exact filename-AND match must stay first, got {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("/Users/dev/cardinal/src/App.tsx")),
+            "expected App.tsx in {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("/Users/dev/cardinal/src/App.ts")),
+            "expected App.ts in {paths:?}"
+        );
+        // Ensure deduped
+        let unique: HashSet<&String> = paths.iter().collect();
+        assert_eq!(unique.len(), paths.len());
+
+        // Reversed order `app cardinal` also works via directory descendant walk
+        let reversed = search_paths(&mut cache, "app cardinal", ci_opts);
+        assert!(
+            reversed.iter().any(|p| p.ends_with("/Users/dev/cardinal/src/App.tsx")),
+            "expected reversed `app cardinal` to hit App.tsx, got {reversed:?}"
+        );
+
+        // Filter combination `cardinal app ext:tsx`
+        let filtered = search_paths(&mut cache, "cardinal app ext:tsx", ci_opts);
+        assert!(filtered.iter().any(|p| p.ends_with("/App.tsx")));
+        assert!(filtered.iter().any(|p| p.ends_with("/cardinal_app.tsx")));
+        assert!(!filtered.iter().any(|p| p.ends_with("/App.ts")));
+
+        // Pinyin folder + pinyin file mix
+        let pinyin = search_paths(&mut cache, "xiangmu hetong", ci_opts);
+        assert!(
+            pinyin.iter().any(|p| p.ends_with("/项目管理/2026/预算合同.pdf")),
+            "expected pinyin folder+file hit, got {pinyin:?}"
+        );
+
+        // Chinese folder + Chinese file mix
+        let cjk = search_paths(&mut cache, "微信 合同", ci_opts);
+        assert!(
+            cjk.iter().any(|p| p.ends_with("/微信文件/2026/项目合同.docx")),
+            "expected CJK folder+file hit, got {cjk:?}"
+        );
+
+        // Cancelled token must propagate as None
+        let cancelled = CancellationToken::new_search();
+        let _ = CancellationToken::new_search();
+        let outcome = cache
+            .search_query_with_options(
+                SearchQuery {
+                    directory_query: None,
+                    query: Some("cardinal app".to_string()),
+                },
+                ci_opts,
+                cancelled,
+            )
+            .expect("cancelled search should return Ok");
+        assert!(outcome.nodes.is_none());
+    }
+
+    #[test]
+    fn test_single_word_fuzzy_allows_hyphen_dot_underscore() {
+        let temp_dir = TempDir::new("test_fuzzy_punct").unwrap();
+        let root = temp_dir.path();
+        fs::write(root.join("my_config-v2.json"), b"{}").unwrap();
+        let mut cache = SearchCache::walk_fs(root);
+        let ci_opts = SearchOptions {
+            case_insensitive: true,
+            ..SearchOptions::default()
+        };
+        let outcome = cache
+            .search_query_with_options(
+                SearchQuery {
+                    directory_query: None,
+                    query: Some("cfg-v2.j".to_string()),
+                },
+                ci_opts,
+                CancellationToken::noop(),
+            )
+            .expect("search ok");
+        let indices = outcome.nodes.expect("not cancelled");
+        let paths = paths_from_nodes(&cache.expand_file_nodes(&indices));
+        assert!(
+            paths.iter().any(|p| p.ends_with("/my_config-v2.json")),
+            "expected fuzzy hit with - and ., got {paths:?}"
+        );
+    }
+
+    #[test]
+    fn test_clean_mode_filters_noise_keeps_apps_and_chat_bypass_and_safety_fallback() {
+        let temp_dir = TempDir::new("test_clean_mode").unwrap();
+        let root = temp_dir.path();
+        fs::create_dir_all(root.join("project/src")).unwrap();
+        fs::create_dir_all(root.join("project/node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join("Apps/Demo.app/Contents/Resources")).unwrap();
+        fs::create_dir_all(root.join("Library/Caches/app")).unwrap();
+        fs::create_dir_all(root.join("private/var/folders/xx")).unwrap();
+        fs::create_dir_all(root.join("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files")).unwrap();
+        fs::create_dir_all(root.join("Library/Containers/com.tencent.WeWorkMac/Data/Documents")).unwrap();
+        fs::create_dir_all(root.join("Library/Application Support/LarkShell")).unwrap();
+
+        fs::write(root.join("project/src/report.txt"), b"ok").unwrap();
+        fs::write(root.join("project/node_modules/pkg/report.txt"), b"nm").unwrap();
+        fs::write(root.join("Apps/Demo.app/Contents/Resources/report.txt"), b"bundle").unwrap();
+        fs::write(root.join("Library/Caches/app/report.txt"), b"cache").unwrap();
+        fs::write(root.join("private/var/folders/xx/report.txt"), b"tmp").unwrap();
+        fs::write(
+            root.join("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/report.txt"),
+            b"wechat",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Library/Containers/com.tencent.WeWorkMac/Data/Documents/report.txt"),
+            b"wecom",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Library/Application Support/LarkShell/report.txt"),
+            b"feishu",
+        )
+        .unwrap();
+        fs::write(root.join("project/node_modules/pkg/onlynoise.js"), b"only").unwrap();
+
+        let mut cache = SearchCache::walk_fs(root);
+        let clean_opts = SearchOptions {
+            case_insensitive: true,
+            pinyin_enabled: true,
+            clean_mode: true,
+        };
+
+        // 1. Noise paths hidden; real project + WeChat + WeCom + Feishu kept
+        let outcome = cache
+            .search_with_options("report.txt", clean_opts, CancellationToken::noop())
+            .expect("clean search ok");
+        let nodes = outcome.nodes.expect("not cancelled");
+        let paths = paths_from_nodes(&cache.expand_file_nodes(&nodes));
+        assert_eq!(outcome.noise_hidden_count, 4, "expected 4 noisy items hidden, got {paths:?}");
+        assert!(paths.iter().any(|p| p.ends_with("/project/src/report.txt")));
+        assert!(paths.iter().any(|p| p.contains("xwechat_files")));
+        assert!(paths.iter().any(|p| p.contains("com.tencent.WeWorkMac")));
+        assert!(paths.iter().any(|p| p.contains("LarkShell")));
+        assert!(!paths.iter().any(|p| p.contains("node_modules")));
+        assert!(!paths.iter().any(|p| p.contains(".app/Contents")));
+        assert!(!paths.iter().any(|p| p.contains("/Caches/")));
+        assert!(!paths.iter().any(|p| p.contains("private/var/folders")));
+
+        // 2. `.app` bundle itself is KEPT in clean_mode (only `.app/Contents/...` is hidden)
+        let app_outcome = cache
+            .search_with_options("Demo.app", clean_opts, CancellationToken::noop())
+            .expect("app search ok");
+        let app_nodes = app_outcome.nodes.expect("not cancelled");
+        let app_paths = paths_from_nodes(&cache.expand_file_nodes(&app_nodes));
+        assert!(app_paths.iter().any(|p| p.ends_with("/Apps/Demo.app")));
+        assert_eq!(app_outcome.noise_hidden_count, 0);
+
+        // 3. Explicit noise keyword bypasses clean_mode
+        let bypass = cache
+            .search_with_options("node_modules report.txt", clean_opts, CancellationToken::noop())
+            .expect("bypass search ok");
+        let bypass_nodes = bypass.nodes.expect("not cancelled");
+        let bypass_paths = paths_from_nodes(&cache.expand_file_nodes(&bypass_nodes));
+        assert_eq!(bypass.noise_hidden_count, 0);
+        assert!(bypass_paths.iter().any(|p| p.contains("node_modules/pkg/report.txt")));
+
+        // 4. Safety fallback: if 100% of matches are noisy, keep original results with hidden=0
+        let fallback = cache
+            .search_with_options("onlynoise.js", clean_opts, CancellationToken::noop())
+            .expect("fallback search ok");
+        let fallback_nodes = fallback.nodes.expect("not cancelled");
+        let fallback_paths = paths_from_nodes(&cache.expand_file_nodes(&fallback_nodes));
+        assert_eq!(fallback.noise_hidden_count, 0);
+        assert_eq!(fallback_paths.len(), 1);
+        assert!(fallback_paths[0].ends_with("/node_modules/pkg/onlynoise.js"));
     }
 }

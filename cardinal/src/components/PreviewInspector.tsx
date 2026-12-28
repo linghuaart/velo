@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core';
 import type { EditorInfo, FilePreviewKind, FilePreviewPayload, TrashResult } from '../types/velo';
 import { formatTimestamp } from '../utils/format';
+import { isImageFilePath } from '../utils/projectBadge';
 import { formatBytes } from '../utils/veloQueryFilters';
 
 export type PreviewInspectorProps = {
@@ -17,6 +18,9 @@ export type PreviewInspectorProps = {
   onScopeDirectory: (directoryPath: string) => void;
   onTrash?: (paths: string[]) => Promise<TrashResult>;
   onTrashed?: (paths: string[]) => void;
+  isPinned?: boolean;
+  onTogglePin?: (path: string) => void;
+  onCopyImage?: (path: string) => Promise<boolean> | boolean | void;
 };
 
 const KIND_LABELS: Record<FilePreviewKind, string> = {
@@ -118,11 +122,15 @@ export function PreviewInspector({
   onScopeDirectory,
   onTrash,
   onTrashed,
+  isPinned = false,
+  onTogglePin,
+  onCopyImage,
 }: PreviewInspectorProps): React.JSX.Element {
   const [payload, setPayload] = useState<FilePreviewPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [copyImageStatus, setCopyImageStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const [trashError, setTrashError] = useState<string | null>(null);
@@ -131,6 +139,7 @@ export function PreviewInspector({
   const requestSeqRef = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const copiedImageTimerRef = useRef<number | null>(null);
   const editorMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -138,6 +147,7 @@ export function PreviewInspector({
     setTrashError(null);
     setEditorMenuOpen(false);
     setCopyStatus('idle');
+    setCopyImageStatus('idle');
 
     if (debounceTimerRef.current != null) {
       window.clearTimeout(debounceTimerRef.current);
@@ -188,6 +198,9 @@ export function PreviewInspector({
       if (copiedTimerRef.current != null) {
         window.clearTimeout(copiedTimerRef.current);
       }
+      if (copiedImageTimerRef.current != null) {
+        window.clearTimeout(copiedImageTimerRef.current);
+      }
     };
   }, []);
 
@@ -237,6 +250,22 @@ export function PreviewInspector({
     copiedTimerRef.current = window.setTimeout(() => setCopyStatus('idle'), 1800);
   }, [onCopyPath, payload]);
 
+  const handleCopyImage = useCallback(async () => {
+    if (!payload || !onCopyImage) return;
+    let ok = false;
+    try {
+      const res = await onCopyImage(payload.path);
+      ok = res !== false;
+    } catch {
+      ok = false;
+    }
+    setCopyImageStatus(ok ? 'copied' : 'failed');
+    if (copiedImageTimerRef.current != null) {
+      window.clearTimeout(copiedImageTimerRef.current);
+    }
+    copiedImageTimerRef.current = window.setTimeout(() => setCopyImageStatus('idle'), 1800);
+  }, [onCopyImage, payload]);
+
   const handleConfirmTrash = useCallback(async () => {
     if (!payload || trashing) return;
     setTrashing(true);
@@ -264,17 +293,33 @@ export function PreviewInspector({
     <aside className="velo-inspector" aria-label="预览检查器">
       <div className="velo-inspector__header">
         <span className="velo-inspector__title">预览</span>
-        <button
-          type="button"
-          className="velo-icon-btn"
-          onClick={onClose}
-          title="关闭预览面板 (⌘I)"
-          aria-label="关闭预览面板"
-        >
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-          </svg>
-        </button>
+        <div className="velo-inspector__header-actions">
+          {payload && onTogglePin ? (
+            <button
+              type="button"
+              className={`velo-icon-btn velo-inspector-star-btn${isPinned ? ' is-pinned' : ''}`}
+              aria-pressed={Boolean(isPinned)}
+              onClick={() => onTogglePin(payload.path)}
+              title={isPinned ? '取消首页置顶' : '置顶到首页'}
+              aria-label={isPinned ? '取消首页置顶' : '置顶到首页'}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 2.2l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57L8 2.2z" />
+              </svg>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="velo-icon-btn"
+            onClick={onClose}
+            title="关闭预览面板 (⌘I)"
+            aria-label="关闭预览面板"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {!path ? (
@@ -442,6 +487,35 @@ export function PreviewInspector({
             >
               打开
             </button>
+            {payload.kind === 'image' && isImageFilePath(payload.path) && onCopyImage ? (
+              <button
+                type="button"
+                className={`velo-btn velo-btn--full velo-inspector-copy-img-btn${
+                  copyImageStatus === 'copied'
+                    ? ' is-copied'
+                    : copyImageStatus === 'failed'
+                      ? ' is-failed'
+                      : ''
+                }`}
+                onClick={() => void handleCopyImage()}
+                title="复制图像本体，可直接 ⌘V 粘贴到微信、飞书或文档"
+              >
+                {copyImageStatus !== 'copied' ? (
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="2.5" y="3" width="11" height="10" rx="1.8" />
+                    <circle cx="6" cy="6.4" r="1" />
+                    <path d="M13.5 10.5l-2.8-2.8-5.2 5.3" />
+                  </svg>
+                ) : null}
+                <span>
+                  {copyImageStatus === 'copied'
+                    ? '✓ 已复制图片'
+                    : copyImageStatus === 'failed'
+                      ? '复制失败'
+                      : '复制图片'}
+                </span>
+              </button>
+            ) : null}
             <div className="velo-inspector__action-row">
               <button
                 type="button"

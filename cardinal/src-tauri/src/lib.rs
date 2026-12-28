@@ -2,6 +2,7 @@ mod background;
 mod commands;
 mod lifecycle;
 mod preview;
+mod project_intel;
 mod quicklook;
 mod search_activity;
 mod sort;
@@ -15,18 +16,19 @@ use background::{
 };
 use cardinal_sdk::EventWatcher;
 use commands::{
-    NodeInfoRequest, RescanRequest, SearchJob, SearchState, SharedSortedViewCache,
-    WatchConfigUpdate, activate_main_window, close_quicklook, copy_files_to_clipboard,
-    get_app_status, get_cache_info, get_nodes_info, get_smart_ranked_view, get_sorted_view,
-    hide_main_window, normalize_watch_config, open_in_finder, open_path, rebuild_cache_cold,
-    search, set_tray_activation_policy, set_watch_config, start_logic, toggle_main_window,
+    NodeInfoRequest, RescanRequest, ResultsSummaryRequest, SearchJob, SearchState,
+    SharedSortedViewCache, WatchConfigUpdate, activate_main_window, close_quicklook,
+    copy_files_to_clipboard, get_app_status, get_cache_info, get_nodes_info, get_results_summary,
+    get_smart_ranked_view, get_sorted_view, hide_main_window, normalize_watch_config,
+    open_in_finder, open_path, rebuild_cache_cold, search, set_layout_window_mode,
+    set_tray_activation_policy, set_watch_config, start_logic, toggle_main_window,
     toggle_quicklook, trigger_rescan, update_icon_viewport, update_quicklook,
 };
 use preview::{get_file_preview, get_thumbnails_batch};
+use project_intel::resolve_git_projects;
 use velo_actions::{
-    get_app_bundle_path, get_available_editors, get_quick_scopes, move_to_trash,
-    open_full_disk_access_settings, open_in_editor, open_in_terminal, pick_folder,
-    read_files_for_ai_context,
+    copy_image_to_clipboard, get_app_bundle_path, get_available_editors, get_quick_scopes,
+    move_to_trash, open_full_disk_access_settings, open_in_editor, open_in_terminal, pick_folder,
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use lifecycle::{
@@ -70,6 +72,7 @@ pub fn run() -> Result<()> {
     let (finish_tx, finish_rx) = bounded::<Sender<Option<SearchCache>>>(1);
     let (search_tx, search_rx) = unbounded::<SearchJob>();
     let (node_info_tx, node_info_rx) = unbounded::<NodeInfoRequest>();
+    let (summary_tx, summary_rx) = unbounded::<ResultsSummaryRequest>();
     let (icon_viewport_tx, icon_viewport_rx) = unbounded::<(u64, Vec<SlabIndex>)>();
     let (rescan_tx, rescan_rx) = unbounded::<RescanRequest>();
     let sorted_view_cache: SharedSortedViewCache = Arc::new(Mutex::new(None));
@@ -129,6 +132,7 @@ pub fn run() -> Result<()> {
         .manage(SearchState::new(
             search_tx,
             node_info_tx,
+            summary_tx,
             icon_viewport_tx.clone(),
             rescan_tx.clone(),
             watch_config_tx.clone(),
@@ -138,6 +142,7 @@ pub fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             search,
             get_nodes_info,
+            get_results_summary,
             get_sorted_view,
             get_smart_ranked_view,
             update_icon_viewport,
@@ -155,8 +160,10 @@ pub fn run() -> Result<()> {
             hide_main_window,
             activate_main_window,
             toggle_main_window,
+            set_layout_window_mode,
             set_tray_activation_policy,
             copy_files_to_clipboard,
+            copy_image_to_clipboard,
             get_file_preview,
             get_thumbnails_batch,
             move_to_trash,
@@ -167,7 +174,7 @@ pub fn run() -> Result<()> {
             get_quick_scopes,
             pick_folder,
             open_full_disk_access_settings,
-            read_files_for_ai_context,
+            resolve_git_projects,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -181,6 +188,7 @@ pub fn run() -> Result<()> {
         finish_rx,
         search_rx,
         node_info_rx,
+        summary_rx,
         icon_viewport_rx,
         rescan_rx,
         watch_config_rx,

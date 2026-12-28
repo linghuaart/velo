@@ -16,6 +16,8 @@ export const DEFAULT_VELO_SEARCH_PREFS: VeloSearchPreferences = {
   quickLaunchShortcut: QUICK_LAUNCH_SHORTCUT,
   smartRankingEnabled: true,
   quickHomeEnabled: true,
+  cleanModeEnabled: true,
+  launchInLauncherMode: false,
 };
 
 const getStorage = (): Storage | null => {
@@ -87,6 +89,14 @@ const readStoredPrefs = (): VeloSearchPreferences => {
       typeof parsed.quickHomeEnabled === 'boolean'
         ? parsed.quickHomeEnabled
         : DEFAULT_VELO_SEARCH_PREFS.quickHomeEnabled,
+    cleanModeEnabled:
+      typeof parsed.cleanModeEnabled === 'boolean'
+        ? parsed.cleanModeEnabled
+        : DEFAULT_VELO_SEARCH_PREFS.cleanModeEnabled,
+    launchInLauncherMode:
+      typeof parsed.launchInLauncherMode === 'boolean'
+        ? parsed.launchInLauncherMode
+        : DEFAULT_VELO_SEARCH_PREFS.launchInLauncherMode,
   };
 };
 
@@ -123,6 +133,8 @@ export type UseVeloSearchPrefsResult = {
   setQuickLaunchShortcut: (shortcut: string) => void;
   setSmartRankingEnabled: (enabled: boolean) => void;
   setQuickHomeEnabled: (enabled: boolean) => void;
+  setCleanModeEnabled: (enabled: boolean) => void;
+  setLaunchInLauncherMode: (enabled: boolean) => void;
   resetSearchPrefs: () => void;
   defaults: VeloSearchPreferences;
 };
@@ -181,6 +193,16 @@ export function useVeloSearchPrefs(): UseVeloSearchPrefsResult {
     [updatePref],
   );
 
+  const setCleanModeEnabled = useCallback(
+    (enabled: boolean) => updatePref('cleanModeEnabled', enabled),
+    [updatePref],
+  );
+
+  const setLaunchInLauncherMode = useCallback(
+    (enabled: boolean) => updatePref('launchInLauncherMode', enabled),
+    [updatePref],
+  );
+
   const resetSearchPrefs = useCallback(() => {
     const next: VeloSearchPreferences = { ...DEFAULT_VELO_SEARCH_PREFS };
     persistPrefs(next);
@@ -197,6 +219,8 @@ export function useVeloSearchPrefs(): UseVeloSearchPrefsResult {
     setQuickLaunchShortcut,
     setSmartRankingEnabled,
     setQuickHomeEnabled,
+    setCleanModeEnabled,
+    setLaunchInLauncherMode,
     resetSearchPrefs,
     defaults: DEFAULT_VELO_SEARCH_PREFS,
   };

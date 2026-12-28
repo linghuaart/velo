@@ -22,8 +22,11 @@ export type CommandPaletteProps = {
   onOpenInEditor?: (path: string, editorId: string) => void;
   onCopyFiles?: (paths: readonly string[]) => void;
   onCopyText?: (text: string) => Promise<boolean> | boolean | void;
-  onCopyAiReference?: (paths: readonly string[]) => Promise<void> | void;
-  onCopyAiCodeContext?: (paths: readonly string[]) => Promise<void> | void;
+  onCopyImage?: (path: string) => void;
+  isPrimarySelectedPinned?: boolean;
+  onTogglePin?: (path: string) => void;
+  cleanModeEnabled?: boolean;
+  onToggleCleanMode?: () => void;
   onTrashFiles?: (paths: readonly string[]) => Promise<TrashResult>;
   onTrashed?: (paths: string[]) => void;
   initialTrashConfirmPaths?: readonly string[] | null;
@@ -75,6 +78,12 @@ function fuzzyScore(needleRaw: string, haystackRaw: string): number {
     hi = found + 1;
   }
   return score;
+}
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|ico|icns|avif)$/i;
+
+function isImagePath(filePath: string): boolean {
+  return IMAGE_EXT_RE.test(filePath);
 }
 
 const ICONS = {
@@ -158,6 +167,19 @@ const ICONS = {
       <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" />
     </svg>
   ),
+  image: (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="2.5" y="3" width="11" height="10" rx="1.8" />
+      <circle cx="6" cy="6.4" r="1" />
+      <path d="M13.5 10.5l-2.8-2.8-5.2 5.3" />
+    </svg>
+  ),
+  shield: (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M8 2l5 2v4c0 3.2-2.2 5.3-5 6.2-2.8-.9-5-3-5-6.2V4l5-2z" />
+      <path d="M5.7 8.1l1.6 1.6 3.2-3.3" />
+    </svg>
+  ),
 };
 
 export function CommandPalette({
@@ -178,8 +200,11 @@ export function CommandPalette({
   onOpenInEditor,
   onCopyFiles,
   onCopyText,
-  onCopyAiReference,
-  onCopyAiCodeContext,
+  onCopyImage,
+  isPrimarySelectedPinned = false,
+  onTogglePin,
+  cleanModeEnabled = false,
+  onToggleCleanMode,
   onTrashFiles,
   onTrashed,
   initialTrashConfirmPaths = null,
@@ -356,33 +381,31 @@ export function CommandPalette({
         });
       }
 
-      if (onCopyAiReference) {
+      if (selectedPaths.length === 1 && isImagePath(primary) && onCopyImage) {
         list.push({
-          id: 'file-copy-ai-ref',
+          id: 'file-copy-image',
           group: '文件操作',
-          title: '复制为 AI @路径引用',
-          subtitle:
-            selectedPaths.length === 1 ? `@${primary}` : `共 ${selectedPaths.length} 个 @路径`,
-          keywords: 'ai mcp claude cursor codex @path reference 引用 上下文',
-          shortcut: '⌘⇧A',
-          icon: ICONS.code,
+          title: '复制图片本体（可直接粘贴到微信/飞书）',
+          subtitle: name || primary,
+          keywords: 'copy image picture clipboard wechat feishu 复制图片 微信 飞书',
+          icon: ICONS.image,
           run: () => {
-            void onCopyAiReference(selectedPaths);
+            onCopyImage(primary);
             onClose();
           },
         });
       }
 
-      if (onCopyAiCodeContext) {
+      if (selectedPaths.length === 1 && onTogglePin) {
         list.push({
-          id: 'file-copy-ai-context',
+          id: 'file-toggle-pin',
           group: '文件操作',
-          title: '复制代码上下文给 AI (Markdown)',
-          subtitle: selectedPaths.length === 1 ? name || primary : '读取最多 10 个文本文件',
-          keywords: 'ai markdown code snippet context claude cursor codex 代码 上下文',
-          icon: ICONS.copy,
+          title: isPrimarySelectedPinned ? '取消首页置顶' : '置顶到首页',
+          subtitle: name || primary,
+          keywords: 'pin star unpin favorite 置顶 收藏 取消置顶',
+          icon: ICONS.star,
           run: () => {
-            void onCopyAiCodeContext(selectedPaths);
+            onTogglePin(primary);
             onClose();
           },
         });
@@ -410,9 +433,12 @@ export function CommandPalette({
     list.push({
       id: 'view-layout-mode',
       group: '视图与模式',
-      title: layoutMode === 'workbench' ? '切换为紧凑模式' : '切换为工作台模式',
-      subtitle: layoutMode === 'workbench' ? '隐藏筛选栏，专注键盘搜索' : '显示分类栏与工作台控件',
-      keywords: 'layout compact workbench 紧凑 工作台 模式',
+      title: '切换极速浮窗 / 完整工作台',
+      subtitle:
+        layoutMode === 'launcher'
+          ? '当前：极速浮窗 · 点击展开完整工作台'
+          : '当前：完整工作台 · 点击收起为极速浮窗',
+      keywords: 'layout launcher spotlight workbench 极速浮窗 浮窗 工作台 模式',
       shortcut: '⌘⇧M',
       icon: ICONS.layout,
       run: () => {
@@ -421,11 +447,33 @@ export function CommandPalette({
       },
     });
 
+    if (onToggleCleanMode) {
+      list.push({
+        id: 'view-clean-mode',
+        group: '视图与模式',
+        title: `纯净降噪模式（当前：${cleanModeEnabled ? '开启' : '关闭'}）`,
+        subtitle: cleanModeEnabled
+          ? '点击显示全部系统与依赖缓存文件'
+          : '点击自动隐藏 node_modules、.git 与缓存噪点',
+        keywords: 'clean noise filter hide cache 降噪 纯净 隐藏缓存',
+        icon: ICONS.shield,
+        run: () => {
+          onToggleCleanMode();
+          onClose();
+        },
+      });
+    }
+
     list.push({
       id: 'view-toggle-grid',
       group: '视图与模式',
-      title: viewMode === 'list' ? '切换为网格缩略图视图' : '切换为列表视图',
-      keywords: 'view list grid thumbnail 视图 列表 网格 缩略图',
+      title:
+        viewMode === 'list'
+          ? '切换为网格缩略图视图'
+          : viewMode === 'grid'
+            ? '切换为按 Git 项目聚合视图'
+            : '切换为列表视图',
+      keywords: 'view list grid projects git thumbnail 视图 列表 网格 项目 聚合',
       icon: ICONS.grid,
       run: () => {
         onToggleViewMode();
@@ -526,15 +574,16 @@ export function CommandPalette({
 
     return list;
   }, [
+    cleanModeEnabled,
     currentQuery,
     editors,
     inspectorOpen,
+    isPrimarySelectedPinned,
     layoutMode,
     onApplyPreset,
     onClose,
-    onCopyAiCodeContext,
-    onCopyAiReference,
     onCopyFiles,
+    onCopyImage,
     onCopyText,
     onOpenFiles,
     onOpenInEditor,
@@ -545,8 +594,10 @@ export function CommandPalette({
     onRevealInFinder,
     onSaveCurrentSearch,
     onSetTheme,
+    onToggleCleanMode,
     onToggleInspector,
     onToggleLayoutMode,
+    onTogglePin,
     onToggleViewMode,
     onTrashFiles,
     savedSearches,

@@ -136,4 +136,66 @@ describe('useContextMenu', () => {
 
     expect(writeText).toHaveBeenCalledWith('/a\n/b');
   });
+
+  it('adds pin/unpin and copy image items for a single image and excludes AI items', async () => {
+    const onTogglePin = vi.fn();
+    const onCopyImage = vi.fn();
+    const isPathPinned = vi.fn((path: string) => path === '/pinned.png');
+
+    const { result } = renderHook(
+      () =>
+        useContextMenu(null, undefined, undefined, undefined, {
+          onTogglePin,
+          isPathPinned,
+          onCopyImage,
+        }),
+      { wrapper },
+    );
+
+    result.current.showContextMenu(createEvent(), ['/shot.png']);
+    await waitFor(() => expect(mocks.menuNewMock).toHaveBeenCalledTimes(1));
+
+    const firstItems = mocks.menuNewMock.mock.calls[0][0].items as Array<{
+      id: string;
+      text?: string;
+      action?: () => void;
+    }>;
+    expect(firstItems.some((item) => item.id === 'context_menu.copy_ai_reference')).toBe(false);
+    expect(firstItems.some((item) => /AI/i.test(item.text ?? ''))).toBe(false);
+
+    const pinItem = firstItems.find((item) => item.id === 'context_menu.toggle_pin');
+    expect(pinItem?.text).toBe('置顶到首页');
+    pinItem?.action?.();
+    expect(onTogglePin).toHaveBeenCalledWith('/shot.png');
+
+    const copyImgItem = firstItems.find((item) => item.id === 'context_menu.copy_image');
+    expect(copyImgItem?.text).toBe('复制图片本体');
+    copyImgItem?.action?.();
+    expect(onCopyImage).toHaveBeenCalledWith('/shot.png');
+
+    // Already pinned item shows 取消置顶
+    mocks.menuNewMock.mockClear();
+    result.current.showContextMenu(createEvent(), ['/pinned.png']);
+    await waitFor(() => expect(mocks.menuNewMock).toHaveBeenCalledTimes(1));
+    const pinnedItems = mocks.menuNewMock.mock.calls[0][0].items as Array<{
+      id: string;
+      text?: string;
+    }>;
+    expect(pinnedItems.find((item) => item.id === 'context_menu.toggle_pin')?.text).toBe('取消置顶');
+
+    // Non-image single item hides copy image
+    mocks.menuNewMock.mockClear();
+    result.current.showContextMenu(createEvent(), ['/notes.md']);
+    await waitFor(() => expect(mocks.menuNewMock).toHaveBeenCalledTimes(1));
+    const textItems = mocks.menuNewMock.mock.calls[0][0].items as Array<{ id: string }>;
+    expect(textItems.some((item) => item.id === 'context_menu.copy_image')).toBe(false);
+
+    // Multi-selection hides both pin and copy image
+    mocks.menuNewMock.mockClear();
+    result.current.showContextMenu(createEvent(), ['/a.png', '/b.png']);
+    await waitFor(() => expect(mocks.menuNewMock).toHaveBeenCalledTimes(1));
+    const multiItems = mocks.menuNewMock.mock.calls[0][0].items as Array<{ id: string }>;
+    expect(multiItems.some((item) => item.id === 'context_menu.toggle_pin')).toBe(false);
+    expect(multiItems.some((item) => item.id === 'context_menu.copy_image')).toBe(false);
+  });
 });

@@ -33,6 +33,9 @@ export type VeloFilterBarProps = {
   onToggleInspector: () => void;
   onToggleLayoutMode: () => void;
   onOpenCommandPalette: () => void;
+  cleanModeEnabled?: boolean;
+  noiseHiddenCount?: number;
+  onToggleCleanMode?: () => void;
 };
 
 type CategoryOption = {
@@ -82,6 +85,9 @@ export function VeloFilterBar({
   onToggleInspector,
   onToggleLayoutMode,
   onOpenCommandPalette,
+  cleanModeEnabled = false,
+  noiseHiddenCount = 0,
+  onToggleCleanMode,
 }: VeloFilterBarProps): React.JSX.Element {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [saveName, setSaveName] = useState('');
@@ -138,22 +144,48 @@ export function VeloFilterBar({
     setSaveError(null);
   };
 
-  if (layoutMode === 'compact') {
+  if (layoutMode === 'launcher') {
     return (
-      <div className="velo-filterbar velo-filterbar--compact" ref={rootRef}>
+      <div className="velo-filterbar velo-filterbar--launcher" ref={rootRef}>
         <button
           type="button"
           className="velo-compact-expand"
           onClick={onToggleLayoutMode}
-          title="展开工作台工具栏 (⌘⇧M)"
+          title="展开完整工作台 (⌘⇧M)"
         >
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M2.5 5.5L8 11l5.5-5.5" />
           </svg>
-          <span>展开筛选</span>
+          <span>展开工作台</span>
           {hasAnyFilter ? <span className="velo-dot-indicator" aria-label="已启用筛选" /> : null}
         </button>
         <div className="velo-filterbar__compact-actions">
+          {onToggleCleanMode ? (
+            <button
+              type="button"
+              className={`velo-clean-toggle${cleanModeEnabled ? ' is-active' : ''}`}
+              aria-pressed={Boolean(cleanModeEnabled)}
+              onClick={onToggleCleanMode}
+              title={
+                cleanModeEnabled
+                  ? noiseHiddenCount > 0
+                    ? `已自动隐藏 ${noiseHiddenCount} 个依赖与缓存噪点文件，点击显示全部`
+                    : '纯净降噪已开启（自动隐藏依赖与缓存噪点），点击显示全部'
+                  : '纯净降噪已关闭（显示全部系统与依赖文件），点击开启'
+              }
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 2l5 2v4c0 3.2-2.2 5.3-5 6.2-2.8-.9-5-3-5-6.2V4l5-2z" />
+                {cleanModeEnabled ? <path d="M5.7 8.1l1.6 1.6 3.2-3.3" /> : null}
+              </svg>
+              <span>降噪</span>
+              {cleanModeEnabled && noiseHiddenCount > 0 ? (
+                <span className="velo-clean-toggle__badge velo-tabular">
+                  -{noiseHiddenCount > 999 ? '999+' : noiseHiddenCount}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
           <button
             type="button"
             className="velo-tool-btn velo-tool-btn--cmd"
@@ -504,7 +536,49 @@ export function VeloFilterBar({
               <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
             </svg>
           </button>
+          <button
+            type="button"
+            className={`velo-segmented__btn${viewMode === 'projects' ? ' is-active' : ''}`}
+            aria-pressed={viewMode === 'projects'}
+            title="按 Git 项目聚合视图"
+            aria-label="项目分组视图"
+            onClick={() => onViewModeChange('projects')}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="4.5" cy="3.5" r="1.5" />
+              <circle cx="4.5" cy="12.5" r="1.5" />
+              <circle cx="11.5" cy="5.5" r="1.5" />
+              <path d="M4.5 5v6M11.5 7v1.5a2 2 0 0 1-2 2H6" />
+            </svg>
+          </button>
         </div>
+
+        {onToggleCleanMode ? (
+          <button
+            type="button"
+            className={`velo-clean-toggle${cleanModeEnabled ? ' is-active' : ''}`}
+            aria-pressed={Boolean(cleanModeEnabled)}
+            onClick={onToggleCleanMode}
+            title={
+              cleanModeEnabled
+                ? noiseHiddenCount > 0
+                  ? `已自动隐藏 ${noiseHiddenCount} 个依赖与缓存噪点文件，点击显示全部`
+                  : '纯净降噪已开启（自动隐藏依赖与缓存噪点），点击显示全部'
+                : '纯净降噪已关闭（显示全部系统与依赖文件），点击开启'
+            }
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 2l5 2v4c0 3.2-2.2 5.3-5 6.2-2.8-.9-5-3-5-6.2V4l5-2z" />
+              {cleanModeEnabled ? <path d="M5.7 8.1l1.6 1.6 3.2-3.3" /> : null}
+            </svg>
+            <span>降噪</span>
+            {cleanModeEnabled && noiseHiddenCount > 0 ? (
+              <span className="velo-clean-toggle__badge velo-tabular">
+                -{noiseHiddenCount > 999 ? '999+' : noiseHiddenCount}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
 
         <button
           type="button"
@@ -523,13 +597,13 @@ export function VeloFilterBar({
         <button
           type="button"
           className="velo-tool-btn"
-          title="切换紧凑模式 (⌘⇧M)"
-          aria-label="切换紧凑模式"
+          title="切换极速浮窗模式 (⌘⇧M)"
+          aria-label="切换极速浮窗模式"
           onClick={onToggleLayoutMode}
         >
           <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M2.5 5.5h11M2.5 10.5h7" />
-            <path d="M11 8.5l2.5 2-2.5 2" />
+            <rect x="2" y="3.5" width="12" height="9" rx="2" />
+            <path d="M5 7h6M5 9.5h3.5" />
           </svg>
         </button>
 

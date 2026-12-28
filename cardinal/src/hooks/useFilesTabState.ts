@@ -96,10 +96,11 @@ export function useFilesTabState({
 
   const onSearchInputKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (activeTab !== 'files') {
+      if (event.nativeEvent?.isComposing || event.keyCode === 229) {
         return;
       }
-      if (event.nativeEvent?.isComposing || event.keyCode === 229) {
+
+      if (activeTab !== 'files') {
         return;
       }
 

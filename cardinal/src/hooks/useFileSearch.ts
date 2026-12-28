@@ -24,6 +24,7 @@ type SearchState = {
   initialFetchCompleted: boolean;
   durationMs: number | null;
   resultCount: number;
+  noiseHiddenCount: number;
   searchError: SearchError;
   lifecycleState: AppLifecycleStatus;
 };
@@ -34,12 +35,18 @@ type SearchParams = {
   directoryScopeOpen: boolean;
   caseSensitive: boolean;
   pinyinEnabled?: boolean;
+  cleanMode?: boolean;
+};
+
+export type UseFileSearchOptions = {
+  suppressEmptySearch?: boolean;
 };
 
 export const DIRECTORY_SCOPE_OPEN_STORAGE_KEY = 'cardinal.search.directoryScopeOpen';
 
 type QueueSearchOptions = {
   immediate?: boolean;
+  force?: boolean;
   onSearchCommitted?: () => void;
 };
 
@@ -50,6 +57,7 @@ type SearchAction =
     }
   | { type: 'SEARCH_REQUEST'; payload: { immediate: boolean } }
   | { type: 'SEARCH_LOADING_DELAY' }
+  | { type: 'SEARCH_IDLE_EMPTY' }
   | {
       type: 'SEARCH_SUCCESS';
       payload: {
@@ -58,6 +66,7 @@ type SearchAction =
         directoryQuery: string;
         duration: number;
         count: number;
+        noiseHiddenCount: number;
         highlightTerms: string[];
       };
     }
@@ -84,6 +93,7 @@ const initialSearchState: SearchState = {
   initialFetchCompleted: false,
   durationMs: null,
   resultCount: 0,
+  noiseHiddenCount: 0,
   searchError: null,
   lifecycleState: 'Initializing',
 };
@@ -94,6 +104,7 @@ const initialSearchParams: SearchParams = {
   directoryScopeOpen: false,
   caseSensitive: false,
   pinyinEnabled: true,
+  cleanMode: true,
 };
 
 const readStoredDirectoryScopeOpen = (): boolean => {
@@ -146,6 +157,21 @@ function reducer(state: SearchState, action: SearchAction): SearchState {
         ...state,
         showLoadingUI: true,
       };
+    case 'SEARCH_IDLE_EMPTY':
+      return {
+        ...state,
+        results: [],
+        resultsVersion: state.resultsVersion + 1,
+        resultCount: 0,
+        noiseHiddenCount: 0,
+        durationMs: null,
+        highlightTerms: [],
+        showLoadingUI: false,
+        initialFetchCompleted: true,
+        currentQuery: '',
+        currentDirectoryQuery: '',
+        searchError: null,
+      };
     case 'SEARCH_SUCCESS':
       return {
         ...state,
@@ -158,6 +184,7 @@ function reducer(state: SearchState, action: SearchAction): SearchState {
         initialFetchCompleted: true,
         durationMs: action.payload.duration,
         resultCount: action.payload.count,
+        noiseHiddenCount: action.payload.noiseHiddenCount,
         searchError: null,
       };
     case 'SEARCH_FAILURE':
@@ -168,6 +195,7 @@ function reducer(state: SearchState, action: SearchAction): SearchState {
         initialFetchCompleted: true,
         durationMs: action.payload.duration,
         resultCount: 0,
+        noiseHiddenCount: 0,
         highlightTerms: [],
       };
     case 'SEARCH_CANCELLED':
@@ -202,18 +230,26 @@ type UseFileSearchResult = {
   queueSearch: (query: string, options?: QueueSearchOptions) => void;
   queueDirectorySearch: (directoryQuery: string, options?: QueueSearchOptions) => void;
   queueDirectoryScopeOpen: (directoryScopeOpen: boolean) => void;
+  applyDirectoryScope: (directoryQuery: string, options?: QueueSearchOptions) => void;
+  applyQueryAndDirectory: (
+    query: string,
+    directoryQuery: string,
+    options?: QueueSearchOptions,
+  ) => void;
   handleStatusUpdate: (scannedFiles: number, processedEvents: number, rescanErrors: number) => void;
   setLifecycleState: (status: AppLifecycleStatus) => void;
   requestRescan: () => Promise<void>;
 };
 
-export function useFileSearch(): UseFileSearchResult {
+export function useFileSearch(options?: UseFileSearchOptions): UseFileSearchResult {
   const [initialSearchParamsForHook] = useState<SearchParams>(() => ({
     ...initialSearchParams,
     directoryScopeOpen: readStoredDirectoryScopeOpen(),
   }));
   const [state, dispatch] = useReducer(reducer, initialSearchState);
   const latestSearchRef = useRef<SearchParams>(initialSearchParamsForHook);
+  const suppressEmptySearchRef = useRef(Boolean(options?.suppressEmptySearch));
+  suppressEmptySearchRef.current = Boolean(options?.suppressEmptySearch);
   // `search-cancellation` maintains an atomic counter
   // and will auto-increment for each search request
   // so this only serves as a defence-in-depth
@@ -271,17 +307,32 @@ export function useFileSearch(): UseFileSearchResult {
     cancelTimer(loadingDelayTimerRef);
   }, []);
 
-  const handleSearch = useCallback(async (overrides: Partial<SearchParams> = {}) => {
+  const handleSearch = useCallback(async (overrides: Partial<SearchParams> = {}, force = false) => {
     const nextSearch = { ...latestSearchRef.current, ...overrides };
     latestSearchRef.current = nextSearch;
+
+    const { query, caseSensitive, pinyinEnabled = true, cleanMode = true } = nextSearch;
+    const directoryQuery = activeDirectoryQuery(nextSearch);
+
+    if (
+      suppressEmptySearchRef.current &&
+      !force &&
+      query.trim() === '' &&
+      directoryQuery.trim() === ''
+    ) {
+      searchVersionRef.current += 1;
+      cancelTimer(loadingDelayTimerRef);
+      hasInitialSearchRunRef.current = true;
+      dispatch({ type: 'SEARCH_IDLE_EMPTY' });
+      return;
+    }
+
     // the backend already has search version cancellation
     // but we keep the check at frontend to make sure that
     // the UI always reflects the latest request
     const requestVersion = searchVersionRef.current + 1;
     searchVersionRef.current = requestVersion;
 
-    const { query, caseSensitive, pinyinEnabled = true } = nextSearch;
-    const directoryQuery = activeDirectoryQuery(nextSearch);
     const startTs = performance.now();
     const isInitial = !hasInitialSearchRunRef.current;
 
@@ -302,6 +353,7 @@ export function useFileSearch(): UseFileSearchResult {
         options: {
           caseInsensitive: !caseSensitive,
           ...(pinyinEnabled === false ? { pinyinEnabled: false } : {}),
+          cleanMode: cleanMode !== false,
         },
       });
 
@@ -319,6 +371,11 @@ export function useFileSearch(): UseFileSearchResult {
       const highlightTerms = Array.isArray(rawResults.highlights)
         ? rawResults.highlights.filter((term): term is string => typeof term === 'string')
         : [];
+      const noiseHiddenCount =
+        typeof rawResults.noiseHiddenCount === 'number' &&
+        Number.isFinite(rawResults.noiseHiddenCount)
+          ? rawResults.noiseHiddenCount
+          : 0;
 
       cancelTimer(loadingDelayTimerRef);
 
@@ -333,6 +390,7 @@ export function useFileSearch(): UseFileSearchResult {
           directoryQuery,
           duration,
           count: searchResults.length,
+          noiseHiddenCount,
           highlightTerms,
         },
       });
@@ -369,13 +427,13 @@ export function useFileSearch(): UseFileSearchResult {
       cancelPendingSearches();
       if (options?.immediate) {
         options.onSearchCommitted?.();
-        void handleSearch(patch);
+        void handleSearch(patch, options.force);
         return;
       }
 
       debounceTimerRef.current = setTimeout(() => {
         options?.onSearchCommitted?.();
-        handleSearch(patch);
+        handleSearch(patch, options?.force);
       }, SEARCH_DEBOUNCE_MS);
     },
     [cancelPendingSearches, handleSearch, updateSearchParams],
@@ -402,6 +460,26 @@ export function useFileSearch(): UseFileSearchResult {
     [queueSearchParams],
   );
 
+  const applyDirectoryScope = useCallback(
+    (directoryQuery: string, options?: QueueSearchOptions) => {
+      queueSearchParams(
+        { directoryScopeOpen: directoryQuery.length > 0, directoryQuery },
+        { immediate: true, ...options },
+      );
+    },
+    [queueSearchParams],
+  );
+
+  const applyQueryAndDirectory = useCallback(
+    (query: string, directoryQuery: string, options?: QueueSearchOptions) => {
+      queueSearchParams(
+        { query, directoryScopeOpen: directoryQuery.length > 0, directoryQuery },
+        { immediate: true, ...options },
+      );
+    },
+    [queueSearchParams],
+  );
+
   useEffect(() => cancelPendingSearches, [cancelPendingSearches]);
 
   useEffect(() => {
@@ -416,7 +494,7 @@ export function useFileSearch(): UseFileSearchResult {
     }
 
     void handleSearch();
-  }, [handleSearch, searchParams.caseSensitive, searchParams.pinyinEnabled]);
+  }, [handleSearch, searchParams.caseSensitive, searchParams.pinyinEnabled, searchParams.cleanMode]);
 
   const requestRescan = useCallback(async () => {
     await invoke('trigger_rescan');
@@ -429,6 +507,8 @@ export function useFileSearch(): UseFileSearchResult {
     queueSearch,
     queueDirectorySearch,
     queueDirectoryScopeOpen,
+    applyDirectoryScope,
+    applyQueryAndDirectory,
     handleStatusUpdate,
     setLifecycleState,
     requestRescan,

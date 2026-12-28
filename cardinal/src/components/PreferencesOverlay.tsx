@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { getWatchRootValidation, isPathInputValid } from '../utils/watchRoot';
 import ThemeSwitcher from './ThemeSwitcher';
 import LanguageSwitcher from './LanguageSwitcher';
+import type { ViewMode } from '../types/velo';
 import type { UpdateInfo, UpdaterStatus } from '../hooks/useUpdater';
 import authorAvatarImg from '../assets/author-avatar.webp';
 import donateAlipayImg from '../assets/donate-alipay.png';
@@ -40,10 +41,14 @@ export type PreferencesOverlayProps = {
   preferredEditor?: string;
   onPreferredEditorChange?: (editorId: string) => void;
   availableEditors?: readonly { id: string; name: string; kind: 'editor' | 'terminal' }[];
-  layoutMode?: 'workbench' | 'compact';
-  onLayoutModeChange?: (mode: 'workbench' | 'compact') => void;
-  viewMode?: 'list' | 'grid';
-  onViewModeChange?: (mode: 'list' | 'grid') => void;
+  layoutMode?: 'workbench' | 'launcher';
+  onLayoutModeChange?: (mode: 'workbench' | 'launcher') => void;
+  launchInLauncherMode?: boolean;
+  onLaunchInLauncherModeChange?: (enabled: boolean) => void;
+  cleanModeEnabled?: boolean;
+  onCleanModeEnabledChange?: (enabled: boolean) => void;
+  viewMode?: ViewMode;
+  onViewModeChange?: (mode: ViewMode) => void;
   quickLaunchShortcut?: string;
   defaultQuickLaunchShortcut?: string;
   onQuickLaunchShortcutChange?: (
@@ -71,7 +76,6 @@ export type PreferencesOverlayProps = {
   updaterError?: string | null;
   onCheckForUpdates?: () => Promise<void> | void;
   onInstallUpdate?: () => Promise<void> | void;
-  onCopyMcpConfig?: () => Promise<boolean> | void;
 };
 
 type SectionId = 'general' | 'search' | 'indexing' | 'shortcuts' | 'about';
@@ -85,18 +89,7 @@ const SECTION_ORDER: readonly SectionId[] = ['general', 'search', 'indexing', 's
 const AUTHOR_X_URL = 'https://x.com/waterxig';
 const AUTHOR_GITHUB_URL = 'https://github.com/linghuaart';
 const UPSTREAM_CARDINAL_URL = 'https://github.com/cardisoft/cardinal';
-const CURRENT_APP_VERSION = 'v1.2.0';
-const DEFAULT_MCP_CONFIG_JSON = JSON.stringify(
-  {
-    mcpServers: {
-      velo: {
-        command: '/Applications/Velo.app/Contents/MacOS/velo-mcp',
-      },
-    },
-  },
-  null,
-  2,
-);
+const CURRENT_APP_VERSION = 'v1.3.0';
 const SORT_LIMIT_PRESETS: readonly number[] = [5000, 20000, 50000, 100000];
 const IGNORE_PATH_PRESETS: readonly string[] = [
   '~/Library/Caches',
@@ -457,6 +450,10 @@ export function PreferencesOverlay({
   availableEditors = [],
   layoutMode = 'workbench',
   onLayoutModeChange,
+  launchInLauncherMode = false,
+  onLaunchInLauncherModeChange,
+  cleanModeEnabled = true,
+  onCleanModeEnabledChange,
   viewMode = 'list',
   onViewModeChange,
   quickLaunchShortcut = 'Command+Shift+Space',
@@ -479,7 +476,6 @@ export function PreferencesOverlay({
   updaterError = null,
   onCheckForUpdates,
   onInstallUpdate,
-  onCopyMcpConfig,
 }: PreferencesOverlayProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const [thresholdInput, setThresholdInput] = useState<string>(() => sortThreshold.toString());
@@ -495,7 +491,6 @@ export function PreferencesOverlay({
   const [isColdRebuilding, setIsColdRebuilding] = useState<boolean>(false);
   const [coldRebuildError, setColdRebuildError] = useState<string | null>(null);
   const [coldRebuildFeedback, setColdRebuildFeedback] = useState<string | null>(null);
-  const [mcpFeedback, setMcpFeedback] = useState<ShortcutFeedback>(null);
   const [zoomedQr, setZoomedQr] = useState<{ src: string; title: string; hint: string } | null>(
     null,
   );
@@ -566,7 +561,6 @@ export function PreferencesOverlay({
       setConfirmingColdRebuild(false);
       setIsColdRebuilding(false);
       setColdRebuildError(null);
-      setMcpFeedback(null);
       setZoomedQr(null);
       return;
     }
@@ -853,27 +847,6 @@ export function PreferencesOverlay({
     }
   }, [isColdRebuilding, onColdRebuildCache, t]);
 
-  const handleCopyMcpConfig = useCallback(async () => {
-    setMcpFeedback(null);
-    try {
-      if (onCopyMcpConfig) {
-        const result = await onCopyMcpConfig();
-        if (result === false) {
-          setMcpFeedback({ kind: 'error', message: t('velo.preferences.mcp.copyFailed') });
-          return;
-        }
-      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(DEFAULT_MCP_CONFIG_JSON);
-      } else {
-        setMcpFeedback({ kind: 'error', message: t('velo.preferences.mcp.copyFailed') });
-        return;
-      }
-      setMcpFeedback({ kind: 'success', message: t('velo.preferences.mcp.copied') });
-    } catch {
-      setMcpFeedback({ kind: 'error', message: t('velo.preferences.mcp.copyFailed') });
-    }
-  }, [onCopyMcpConfig, t]);
-
   if (!open) {
     return null;
   }
@@ -1085,13 +1058,37 @@ export function PreferencesOverlay({
                       </button>
                       <button
                         type="button"
-                        className={`velo-segmented__btn${layoutMode === 'compact' ? ' is-active' : ''}`}
-                        onClick={() => onLayoutModeChange?.('compact')}
+                        className={`velo-segmented__btn${layoutMode === 'launcher' ? ' is-active' : ''}`}
+                        onClick={() => onLayoutModeChange?.('launcher')}
                         disabled={!onLayoutModeChange}
                       >
-                        {t('velo.preferences.general.layoutCompact')}
+                        {t('velo.preferences.general.layoutLauncher')}
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <div className="velo-prefs-row">
+                  <div className="velo-prefs-row__copy">
+                    <p className="velo-prefs-row__title">
+                      {t('velo.preferences.general.launchInLauncherModeTitle')}
+                    </p>
+                    <p className="velo-prefs-row__desc">
+                      {t('velo.preferences.general.launchInLauncherModeHint')}
+                    </p>
+                  </div>
+                  <div className="velo-prefs-row__control">
+                    <label className="preferences-switch velo-prefs-switch">
+                      <input
+                        className="preferences-switch__input"
+                        type="checkbox"
+                        checked={launchInLauncherMode}
+                        onChange={(event) => onLaunchInLauncherModeChange?.(event.target.checked)}
+                        disabled={!onLaunchInLauncherModeChange}
+                        aria-label={t('velo.preferences.general.launchInLauncherModeTitle')}
+                      />
+                      <span className="preferences-switch__track" aria-hidden="true" />
+                    </label>
                   </div>
                 </div>
 
@@ -1121,6 +1118,15 @@ export function PreferencesOverlay({
                         disabled={!onViewModeChange}
                       >
                         {t('velo.preferences.general.viewGrid')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`velo-segmented__btn${viewMode === 'projects' ? ' is-active' : ''}`}
+                        aria-pressed={viewMode === 'projects'}
+                        onClick={() => onViewModeChange?.('projects')}
+                        disabled={!onViewModeChange}
+                      >
+                        {t('velo.projects.title', { defaultValue: '项目' })}
                       </button>
                     </div>
                   </div>
@@ -1193,6 +1199,30 @@ export function PreferencesOverlay({
               </header>
 
               <div className="velo-prefs-group">
+                <div className="velo-prefs-row">
+                  <div className="velo-prefs-row__copy">
+                    <p className="velo-prefs-row__title">
+                      {t('velo.preferences.search.cleanModeTitle')}
+                    </p>
+                    <p className="velo-prefs-row__desc">
+                      {t('velo.preferences.search.cleanModeHint')}
+                    </p>
+                  </div>
+                  <div className="velo-prefs-row__control">
+                    <label className="preferences-switch velo-prefs-switch">
+                      <input
+                        className="preferences-switch__input"
+                        type="checkbox"
+                        checked={cleanModeEnabled}
+                        onChange={(event) => onCleanModeEnabledChange?.(event.target.checked)}
+                        disabled={!onCleanModeEnabledChange}
+                        aria-label={t('velo.preferences.search.cleanModeTitle')}
+                      />
+                      <span className="preferences-switch__track" aria-hidden="true" />
+                    </label>
+                  </div>
+                </div>
+
                 <div className="velo-prefs-row">
                   <div className="velo-prefs-row__copy">
                     <p className="velo-prefs-row__title">
@@ -1799,63 +1829,6 @@ export function PreferencesOverlay({
                     </button>
                   ))}
                 </div>
-              </div>
-
-              <div className="velo-prefs-mcp-card">
-                <div className="velo-prefs-mcp-card__head">
-                  <div className="velo-prefs-mcp-card__title-wrap">
-                    <span className="velo-prefs-mcp-card__icon" aria-hidden="true">
-                      <svg viewBox="0 0 16 16">
-                        <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9.2 3 6.8 13" />
-                      </svg>
-                    </span>
-                    <div>
-                      <h3 className="velo-prefs-mcp-card__title">
-                        {t('velo.preferences.mcp.title')}
-                        <code className="velo-prefs-cache-card__badge">
-                          {t('velo.preferences.mcp.badge')}
-                        </code>
-                      </h3>
-                      <p className="velo-prefs-row__desc">
-                        {t('velo.preferences.mcp.description')}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="velo-prefs-mcp-card__footer">
-                  <div className="velo-prefs-mcp-card__shortcut">
-                    <span className="velo-prefs-keycaps">
-                      <kbd className="velo-prefs-kbd velo-prefs-kbd--sm">⌘</kbd>
-                      <kbd className="velo-prefs-kbd velo-prefs-kbd--sm">⇧</kbd>
-                      <kbd className="velo-prefs-kbd velo-prefs-kbd--sm">A</kbd>
-                    </span>
-                    <span className="velo-prefs-mcp-card__shortcut-label">
-                      {t('velo.preferences.mcp.shortcutLabel')}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="velo-btn velo-btn--secondary velo-btn--xs"
-                    onClick={() => void handleCopyMcpConfig()}
-                  >
-                    <svg viewBox="0 0 16 16" aria-hidden="true">
-                      <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
-                      <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
-                    </svg>
-                    {t('velo.preferences.mcp.copyConfig')}
-                  </button>
-                </div>
-
-                {mcpFeedback ? (
-                  <p
-                    className={`velo-prefs-feedback velo-prefs-feedback--${mcpFeedback.kind}`}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {mcpFeedback.message}
-                  </p>
-                ) : null}
               </div>
             </section>
 

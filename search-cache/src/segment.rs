@@ -6,6 +6,7 @@ use regex::{Regex, RegexBuilder};
 pub struct SearchOptions {
     pub case_insensitive: bool,
     pub pinyin_enabled: bool,
+    pub clean_mode: bool,
 }
 
 impl Default for SearchOptions {
@@ -13,6 +14,7 @@ impl Default for SearchOptions {
         Self {
             case_insensitive: false,
             pinyin_enabled: true,
+            clean_mode: false,
         }
     }
 }
@@ -792,6 +794,7 @@ mod tests {
         let opts = SearchOptions::default();
         assert!(!opts.case_insensitive);
         assert!(opts.pinyin_enabled);
+        assert!(!opts.clean_mode);
     }
 
     #[test]
@@ -801,6 +804,7 @@ mod tests {
         let enabled = SearchOptions {
             case_insensitive: true,
             pinyin_enabled: true,
+            ..Default::default()
         };
         let matcher_enabled = build_segment_matchers(&segments, enabled).unwrap().remove(0);
         match matcher_enabled {
@@ -822,6 +826,7 @@ mod tests {
         let disabled = SearchOptions {
             case_insensitive: true,
             pinyin_enabled: false,
+            ..Default::default()
         };
         let matcher_disabled = build_segment_matchers(&segments, disabled)
             .unwrap()

@@ -66,11 +66,23 @@ export type VeloSearchPreferences = {
   quickLaunchShortcut: string; // e.g. 'Command+Shift+Space'
   smartRankingEnabled: boolean;
   quickHomeEnabled: boolean;
+  cleanModeEnabled: boolean;
+  launchInLauncherMode: boolean;
 };
 
-export type ViewMode = 'list' | 'grid';
+export type ViewMode = 'list' | 'grid' | 'projects';
 
-export type LayoutMode = 'workbench' | 'compact';
+export type ResolvedProjectInfo = {
+  path: string;
+  projectName: string | null;
+  repoRoot: string | null;
+  gitBranch: string | null;
+  isGitRepo: boolean;
+  isWorktree: boolean;
+  isBuildArtifact: boolean;
+};
+
+export type LayoutMode = 'workbench' | 'launcher';
 
 export type SavedSearch = {
   id: string;

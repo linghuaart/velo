@@ -6,15 +6,19 @@ import { ColumnHeader } from './ColumnHeader';
 import { StateDisplay, type DisplayState } from './StateDisplay';
 import { VirtualList } from './VirtualList';
 import { ThumbnailGrid } from './ThumbnailGrid';
+import { ProjectGroupedView } from './ProjectGroupedView';
 import type { ColumnKey } from '../constants';
 import type { VirtualListHandle } from './VirtualList';
 import type { NodeInfoResponse, SearchResultItem } from '../types/search';
 import type { SlabIndex } from '../types/slab';
 import type { SortKey, SortState } from '../types/sort';
-import type { ViewMode } from '../types/velo';
+import type { ResolvedProjectInfo, ViewMode } from '../types/velo';
 
 const GRID_INITIAL_LIMIT = 240;
 const GRID_LOAD_STEP = 240;
+const PROJECT_INITIAL_LIMIT = 240;
+const PROJECT_LOAD_STEP = 240;
+const PROJECT_RESOLVE_CHUNK_SIZE = 400;
 
 type FilesTabContentProps = {
   headerRef: React.Ref<HTMLDivElement>;
@@ -58,6 +62,11 @@ type FilesTabContentProps = {
   ) => void;
   onGridItemsResolved?: (items: readonly SearchResultItem[]) => void;
   deferGridFetch?: boolean;
+  onScopeDirectory?: (path: string) => void;
+  onOpenInTerminal?: (path: string) => void;
+  onCopyPaths?: (paths: readonly string[]) => void;
+  onProjectQuickOpenPathsChange?: (paths: readonly string[]) => void;
+  hideColumnHeader?: boolean;
 };
 
 const toSearchResultItem = (node: NodeInfoResponse): SearchResultItem => ({
@@ -98,27 +107,54 @@ export function FilesTabContent({
   onGridContextMenu,
   onGridItemsResolved,
   deferGridFetch = false,
+  onScopeDirectory,
+  onOpenInTerminal,
+  onCopyPaths,
+  onProjectQuickOpenPathsChange,
+  hideColumnHeader = false,
 }: FilesTabContentProps): React.JSX.Element {
   const isGridMode = viewMode === 'grid';
+  const isProjectsMode = viewMode === 'projects';
+  const showColumnHeader = !hideColumnHeader && !isGridMode && !isProjectsMode;
+
   const [gridLimit, setGridLimit] = useState(GRID_INITIAL_LIMIT);
   const [gridItems, setGridItems] = useState<SearchResultItem[]>([]);
   const [gridLoading, setGridLoading] = useState(false);
-  const gridReqSeqRef = useRef(0);
+
+  const [projectLimit, setProjectLimit] = useState(PROJECT_INITIAL_LIMIT);
+  const [projectItems, setProjectItems] = useState<SearchResultItem[]>([]);
+  const [projectMap, setProjectMap] = useState<Record<string, ResolvedProjectInfo>>({});
+  const [projectLoading, setProjectLoading] = useState(false);
+
+  const materializedReqSeqRef = useRef(0);
+  const resolvedProjectPathsRef = useRef<Set<string>>(new Set());
   const onGridItemsResolvedRef = useRef(onGridItemsResolved);
   onGridItemsResolvedRef.current = onGridItemsResolved;
+  const onProjectQuickOpenPathsChangeRef = useRef(onProjectQuickOpenPathsChange);
+  onProjectQuickOpenPathsChangeRef.current = onProjectQuickOpenPathsChange;
 
   useEffect(() => {
     setGridLimit(GRID_INITIAL_LIMIT);
     setGridItems([]);
+    setProjectLimit(PROJECT_INITIAL_LIMIT);
+    setProjectItems([]);
+    setProjectMap({});
+    resolvedProjectPathsRef.current = new Set();
     onGridItemsResolvedRef.current?.([]);
+    onProjectQuickOpenPathsChangeRef.current?.([]);
   }, [displayedResultsVersion]);
 
   useEffect(() => {
-    if (!isGridMode || displayState !== 'results' || results.length === 0) {
-      gridReqSeqRef.current += 1;
+    if ((!isGridMode && !isProjectsMode) || displayState !== 'results' || results.length === 0) {
+      materializedReqSeqRef.current += 1;
       setGridItems([]);
       setGridLoading(false);
+      setProjectItems([]);
+      setProjectMap({});
+      resolvedProjectPathsRef.current = new Set();
+      setProjectLoading(false);
       onGridItemsResolvedRef.current?.([]);
+      onProjectQuickOpenPathsChangeRef.current?.([]);
       return;
     }
 
@@ -126,39 +162,107 @@ export function FilesTabContent({
       return;
     }
 
-    const slice = results.slice(0, gridLimit);
-    const seq = gridReqSeqRef.current + 1;
-    gridReqSeqRef.current = seq;
-    setGridLoading(true);
+    const activeLimit = isGridMode ? gridLimit : projectLimit;
+    const slice = results.slice(0, activeLimit);
+    const seq = materializedReqSeqRef.current + 1;
+    materializedReqSeqRef.current = seq;
+
+    if (isGridMode) {
+      setGridLoading(true);
+      setProjectLoading(false);
+      onProjectQuickOpenPathsChangeRef.current?.([]);
+    } else {
+      setProjectLoading(true);
+      setGridLoading(false);
+    }
 
     void invoke<NodeInfoResponse[]>('get_nodes_info', {
       results: slice,
       includeIcons: false,
     })
       .then((nodes) => {
-        if (gridReqSeqRef.current !== seq) return;
+        if (materializedReqSeqRef.current !== seq) return;
         const resolved = nodes.map(toSearchResultItem);
-        setGridItems(resolved);
         onGridItemsResolvedRef.current?.(resolved);
-        setGridLoading(false);
+
+        if (isGridMode) {
+          setGridItems(resolved);
+          setGridLoading(false);
+          return;
+        }
+
+        setProjectItems(resolved);
+        setProjectLoading(false);
+
+        const missingPaths = resolved
+          .map((item) => item.path)
+          .filter((p) => p && !resolvedProjectPathsRef.current.has(p));
+        if (missingPaths.length === 0) {
+          return;
+        }
+
+        const chunks: string[][] = [];
+        for (let i = 0; i < missingPaths.length; i += PROJECT_RESOLVE_CHUNK_SIZE) {
+          chunks.push(missingPaths.slice(i, i + PROJECT_RESOLVE_CHUNK_SIZE));
+        }
+
+        void (async () => {
+          for (const chunk of chunks) {
+            if (materializedReqSeqRef.current !== seq) return;
+            const infos = await invoke<ResolvedProjectInfo[]>('resolve_git_projects', {
+              paths: chunk,
+            }).catch(() => [] as ResolvedProjectInfo[]);
+            if (materializedReqSeqRef.current !== seq) return;
+            if (!Array.isArray(infos) || infos.length === 0) continue;
+            setProjectMap((prev) => {
+              const next = { ...prev };
+              for (const info of infos) {
+                if (info && info.path) {
+                  next[info.path] = info;
+                  resolvedProjectPathsRef.current.add(info.path);
+                }
+              }
+              return next;
+            });
+          }
+        })();
       })
       .catch(() => {
-        if (gridReqSeqRef.current !== seq) return;
-        setGridItems([]);
+        if (materializedReqSeqRef.current !== seq) return;
+        if (isGridMode) {
+          setGridItems([]);
+          setGridLoading(false);
+        } else {
+          setProjectItems([]);
+          setProjectMap({});
+          resolvedProjectPathsRef.current = new Set();
+          setProjectLoading(false);
+          onProjectQuickOpenPathsChangeRef.current?.([]);
+        }
         onGridItemsResolvedRef.current?.([]);
-        setGridLoading(false);
       });
 
     return () => {
-      gridReqSeqRef.current += 1;
+      materializedReqSeqRef.current += 1;
     };
-  }, [deferGridFetch, displayState, gridLimit, isGridMode, results, displayedResultsVersion]);
+  }, [
+    deferGridFetch,
+    displayState,
+    gridLimit,
+    isGridMode,
+    isProjectsMode,
+    projectLimit,
+    results,
+    displayedResultsVersion,
+  ]);
 
   const hasMoreGridItems = isGridMode && results.length > gridItems.length && !gridLoading;
+  const hasMoreProjectItems =
+    isProjectsMode && results.length > projectItems.length && !projectLoading;
 
   return (
     <div className="scroll-area">
-      {!isGridMode ? (
+      {showColumnHeader ? (
         <ColumnHeader
           ref={headerRef}
           onResizeStart={onResizeStart}
@@ -179,7 +283,7 @@ export function FilesTabContent({
           />
         ) : isGridMode ? (
           <div className="velo-grid-host">
-            {gridLoading && gridItems.length === 0 ? (
+            {(gridLoading || deferGridFetch) && gridItems.length === 0 ? (
               <StateDisplay
                 state="loading"
                 message={null}
@@ -206,6 +310,44 @@ export function FilesTabContent({
                       onClick={() => setGridLimit((prev) => prev + GRID_LOAD_STEP)}
                     >
                       加载更多结果（已显示 {gridItems.length.toLocaleString()} /{' '}
+                      {results.length.toLocaleString()}）
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : isProjectsMode ? (
+          <div className="velo-project-host">
+            {(projectLoading || deferGridFetch) && projectItems.length === 0 ? (
+              <StateDisplay
+                state="loading"
+                message={null}
+                query={currentQuery}
+                directoryQuery={currentDirectoryQuery}
+              />
+            ) : (
+              <>
+                <ProjectGroupedView
+                  items={projectItems}
+                  projectMap={projectMap}
+                  selectedIndices={selectedIndices ?? new Set<number>()}
+                  onSelect={onGridSelect ?? (() => {})}
+                  onOpen={onGridOpen ?? (() => {})}
+                  onContextMenu={onGridContextMenu}
+                  onScopeDirectory={onScopeDirectory}
+                  onOpenInTerminal={onOpenInTerminal}
+                  onCopyPaths={onCopyPaths}
+                  onVisibleQuickOpenPathsChange={onProjectQuickOpenPathsChange}
+                />
+                {hasMoreProjectItems ? (
+                  <div className="velo-grid-load-more-bar">
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--ghost velo-tabular"
+                      onClick={() => setProjectLimit((prev) => prev + PROJECT_LOAD_STEP)}
+                    >
+                      加载更多结果（已显示 {projectItems.length.toLocaleString()} /{' '}
                       {results.length.toLocaleString()}）
                     </button>
                   </div>

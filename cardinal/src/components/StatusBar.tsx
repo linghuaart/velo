@@ -1,8 +1,9 @@
 import React, { useCallback, useRef, useLayoutEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { AppLifecycleStatus } from '../types/ipc';
+import type { AppLifecycleStatus, ResultsSummaryPayload } from '../types/ipc';
 import { useTranslation } from 'react-i18next';
 import { openPreferences } from '../utils/openPreferences';
+import { formatBytes } from '../utils/veloQueryFilters';
 
 export type StatusTabKey = 'files' | 'events';
 
@@ -12,6 +13,7 @@ type StatusBarProps = {
   lifecycleState: AppLifecycleStatus;
   searchDurationMs: number | null;
   resultCount: number | null;
+  resultsSummary?: ResultsSummaryPayload | null;
   activeTab: StatusTabKey;
   onTabChange: (tab: StatusTabKey) => void;
   onRequestRescan: () => void;
@@ -32,6 +34,7 @@ const StatusBar = ({
   lifecycleState,
   searchDurationMs,
   resultCount,
+  resultsSummary,
   activeTab,
   onTabChange,
   onRequestRescan,
@@ -86,6 +89,32 @@ const StatusBar = ({
   const searchDisplay = durationText
     ? t('statusBar.resultsWithDuration', { results: resultsText, duration: durationText })
     : resultsText;
+  const summarySuffixParts: string[] = [];
+  if (activeTab === 'files' && resultsSummary && resultsSummary.totalCount > 0) {
+    if (resultsSummary.dirCount > 0) {
+      summarySuffixParts.push(
+        t('statusBar.summary.dirs', {
+          count: resultsSummary.dirCount,
+          formatted: resultsSummary.dirCount.toLocaleString(),
+          defaultValue: `含 ${resultsSummary.dirCount.toLocaleString()} 目录`,
+        }),
+      );
+    }
+    if (resultsSummary.knownSizeBytes > 0) {
+      const sizeStr = formatBytes(resultsSummary.knownSizeBytes);
+      const isPartial =
+        resultsSummary.sampled || resultsSummary.metadataKnownCount < resultsSummary.totalCount;
+      summarySuffixParts.push(
+        isPartial
+          ? t('statusBar.summary.partialSize', {
+              size: sizeStr,
+              defaultValue: `已知 ${sizeStr}`,
+            })
+          : sizeStr,
+      );
+    }
+  }
+  const summarySuffix = summarySuffixParts.length > 0 ? ` · ${summarySuffixParts.join(' · ')}` : '';
   const lifecycleMeta = LIFECYCLE_META[lifecycleState];
   const lifecycleLabel = t(`statusBar.lifecycle.${lifecycleState}`);
   const rescanDisabled = lifecycleState === 'Initializing';
@@ -143,7 +172,7 @@ const StatusBar = ({
                 onClick={() => handleSelect(key)}
               >
                 <span className="status-tab__label">{label}</span>
-                <span className="status-tab__value">{value}</span>
+                {value != null ? <span className="status-tab__value">{value}</span> : null}
               </button>
             );
           })}
@@ -199,8 +228,13 @@ const StatusBar = ({
       <div className="status-right">
         <div className="status-section">
           <span className="status-label">{t('statusBar.searchLabel')}</span>
-          <span className="status-value" title={t('statusBar.resultsTitle')}>
+          <span
+            className="status-value"
+            title={t('statusBar.resultsTitle')}
+            style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
+          >
             {searchDisplay}
+            {summarySuffix}
           </span>
         </div>
       </div>

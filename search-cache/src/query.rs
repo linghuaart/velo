@@ -211,6 +211,270 @@ impl SearchCache {
         Ok(Some(nodes))
     }
 
+    pub(crate) fn evaluate_path_aware_and_fallback(
+        &mut self,
+        expr: &Expr,
+        base: Option<&Vec<SlabIndex>>,
+        options: SearchOptions,
+        token: CancellationToken,
+    ) -> Result<Option<Vec<SlabIndex>>> {
+        const MAX_PARTS: usize = 5;
+        const RESULT_LIMIT: usize = 1_000;
+        const PRE_FILTER_LIMIT: usize = 2_000;
+        const LARGE_CANDIDATE_THRESHOLD: usize = 12_000;
+        const MAX_CANDIDATES: usize = 15_000;
+        const MAX_DIRS: usize = 128;
+        const MAX_DESCENDANTS: usize = 25_000;
+
+        let Expr::And(parts) = expr else {
+            return Ok(Some(Vec::new()));
+        };
+        if parts.len() > MAX_PARTS {
+            return Ok(Some(Vec::new()));
+        }
+
+        let mut words: Vec<&str> = Vec::with_capacity(parts.len());
+        let mut scope_filters: Vec<&Filter> = Vec::new();
+        let mut post_filters: Vec<&Filter> = Vec::new();
+        for part in parts {
+            match part {
+                Expr::Term(Term::Word(w))
+                    if !w.is_empty() && !w.contains(['/', '*', '?']) =>
+                {
+                    words.push(w.as_str());
+                }
+                Expr::Term(Term::Filter(f)) => match f.kind {
+                    FilterKind::Parent | FilterKind::InFolder | FilterKind::NoSubfolders => {
+                        scope_filters.push(f);
+                    }
+                    _ => post_filters.push(f),
+                },
+                _ => return Ok(Some(Vec::new())),
+            }
+        }
+        if words.len() < 2 {
+            return Ok(Some(Vec::new()));
+        }
+
+        // Only evaluate directory-scoping filters before candidate narrowing; defer
+        // metadata/content/ext filters (`dm:`, `size:`, `content:`, `ext:`, etc.) to run
+        // on the bounded candidate set so we never stat or read 10M files on disk.
+        let mut effective_base: Option<Vec<SlabIndex>> = base.cloned();
+        for filter in scope_filters {
+            let Some(next) = self.evaluate_filter(filter, effective_base.take(), options, token)?
+            else {
+                return Ok(None);
+            };
+            if next.is_empty() {
+                return Ok(Some(Vec::new()));
+            }
+            effective_base = Some(next);
+        }
+
+        let word_tokens: Vec<(&str, String, bool)> = words
+            .iter()
+            .map(|&w| {
+                if w.is_ascii() {
+                    (w, w.to_ascii_lowercase(), true)
+                } else {
+                    (w, w.to_lowercase(), false)
+                }
+            })
+            .collect();
+
+        let last_word_idx = words.len() - 1;
+        let Some(mut last_raw) = self.evaluate_phrase(words[last_word_idx], options, token)? else {
+            return Ok(None);
+        };
+
+        let collect_limit = if post_filters.is_empty() {
+            RESULT_LIMIT
+        } else {
+            PRE_FILTER_LIMIT
+        };
+        let mut matches: Vec<SlabIndex> = Vec::new();
+        let mut seen: HashSet<SlabIndex> = HashSet::new();
+
+        let scan_candidates = |candidates: &[SlabIndex], skip_word: Option<usize>, out: &mut Vec<SlabIndex>, seen: &mut HashSet<SlabIndex>| -> Option<()> {
+            for (i, &idx) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
+                token.is_cancelled_sparse(i)?;
+                if out.len() >= collect_limit {
+                    break;
+                }
+                if seen.contains(&idx) {
+                    continue;
+                }
+                if self.chain_matches_all_words(idx, &word_tokens, options.pinyin_enabled, skip_word)
+                    && seen.insert(idx)
+                {
+                    out.push(idx);
+                }
+            }
+            Some(())
+        };
+
+        if let Some(ref eff) = effective_base
+            && intersect_in_place(&mut last_raw, eff, token).is_none()
+        {
+            return Ok(None);
+        }
+
+        let last_is_manageable = !last_raw.is_empty() && last_raw.len() <= LARGE_CANDIDATE_THRESHOLD;
+        if last_is_manageable {
+            if scan_candidates(&last_raw, Some(last_word_idx), &mut matches, &mut seen).is_none() {
+                return Ok(None);
+            }
+        }
+
+        // If `matches` is still sparse (< 15) or the last word was huge (> 12_000) — e.g.
+        // `app cardinal` or `app cardinal ext:tsx` where a word matches a directory name — also
+        // walk descendants of words with small directory hits (<= 128 dirs, bounded at 25_000 nodes).
+        if matches.len() < 15 {
+            let mut walked_any_dir_set = false;
+            for (wi, &word) in words.iter().enumerate() {
+                if token.is_cancelled().is_none() {
+                    return Ok(None);
+                }
+                let mut dirs: Vec<SlabIndex> = Vec::new();
+                if wi == last_word_idx {
+                    for (i, &idx) in last_raw.iter().enumerate() {
+                        if token.is_cancelled_sparse(i).is_none() {
+                            return Ok(None);
+                        }
+                        if self.file_nodes[idx].file_type_hint() == NodeFileType::Dir {
+                            dirs.push(idx);
+                            if dirs.len() > MAX_DIRS {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    let Some(word_hits) = self.evaluate_phrase(word, options, token)? else {
+                        return Ok(None);
+                    };
+                    for (i, idx) in word_hits.into_iter().enumerate() {
+                        if token.is_cancelled_sparse(i).is_none() {
+                            return Ok(None);
+                        }
+                        if self.file_nodes[idx].file_type_hint() == NodeFileType::Dir {
+                            dirs.push(idx);
+                            if dirs.len() > MAX_DIRS {
+                                break;
+                            }
+                        }
+                    }
+                };
+                if dirs.is_empty() || dirs.len() > MAX_DIRS {
+                    continue;
+                }
+                let Some(mut descendants) =
+                    self.collect_descendants_bounded(&dirs, MAX_DESCENDANTS, token)
+                else {
+                    return Ok(None);
+                };
+                if descendants.is_empty() {
+                    continue;
+                }
+                walked_any_dir_set = true;
+                if let Some(ref eff) = effective_base
+                    && intersect_in_place(&mut descendants, eff, token).is_none()
+                {
+                    return Ok(None);
+                }
+                if scan_candidates(&descendants, None, &mut matches, &mut seen).is_none() {
+                    return Ok(None);
+                }
+                if matches.len() >= collect_limit {
+                    break;
+                }
+            }
+
+            if !walked_any_dir_set && !last_is_manageable && !last_raw.is_empty() {
+                if scan_candidates(&last_raw, Some(last_word_idx), &mut matches, &mut seen).is_none()
+                {
+                    return Ok(None);
+                }
+            }
+        }
+
+        for filter in post_filters {
+            if matches.is_empty() {
+                break;
+            }
+            let Some(filtered) = self.evaluate_filter(filter, Some(matches), options, token)?
+            else {
+                return Ok(None);
+            };
+            matches = filtered;
+        }
+        matches.truncate(RESULT_LIMIT);
+
+        Ok(Some(matches))
+    }
+
+    fn collect_descendants_bounded(
+        &self,
+        dirs: &[SlabIndex],
+        limit: usize,
+        token: CancellationToken,
+    ) -> Option<Vec<SlabIndex>> {
+        let mut out = Vec::new();
+        let mut stack: Vec<SlabIndex> = dirs.to_vec();
+        let mut visited = 0usize;
+        while let Some(dir) = stack.pop() {
+            for &child in &self.file_nodes[dir].children {
+                token.is_cancelled_sparse(visited)?;
+                visited += 1;
+                if visited > limit {
+                    return Some(out);
+                }
+                out.push(child);
+                if self.file_nodes[child].file_type_hint() == NodeFileType::Dir {
+                    stack.push(child);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn chain_matches_all_words(
+        &self,
+        index: SlabIndex,
+        word_tokens: &[(&str, String, bool)],
+        pinyin_enabled: bool,
+        matched_self_word_idx: Option<usize>,
+    ) -> bool {
+        let target_mask: u8 = (1u8 << word_tokens.len()) - 1;
+        let mut matched_mask: u8 = matched_self_word_idx.map_or(0, |i| 1u8 << i);
+        let mut current = Some(index);
+        while let Some(node_idx) = current {
+            let node = &self.file_nodes[node_idx];
+            let name = node.name();
+            for (i, &(raw, ref lower, is_ascii)) in word_tokens.iter().enumerate() {
+                let bit = 1u8 << i;
+                if matched_mask & bit != 0 {
+                    continue;
+                }
+                let matched = if is_ascii {
+                    namepool::contains_ascii_ci(name, lower)
+                        || (pinyin_enabled
+                            && crate::pinyin_match::has_cjk(name)
+                            && matches_pinyin(name, lower, SegmentKind::Substr))
+                } else {
+                    name.contains(raw) || name.to_lowercase().contains(lower)
+                };
+                if matched {
+                    matched_mask |= bit;
+                    if matched_mask == target_mask {
+                        return true;
+                    }
+                }
+            }
+            current = node.parent();
+        }
+        matched_mask == target_mask
+    }
+
     fn execute_matchers(
         &self,
         matchers: &[SegmentMatcher],

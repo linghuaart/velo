@@ -1,7 +1,8 @@
 use crate::{
     commands::{
-        NodeInfoRequest, RescanRequest, SearchJob, SharedSortedViewCache, WatchConfigUpdate,
-        clear_sorted_view_cache, validate_cold_delete_db_path,
+        NodeInfoRequest, RescanRequest, ResultsSummaryPayload, ResultsSummaryRequest, SearchJob,
+        SharedSortedViewCache, WatchConfigUpdate, clear_sorted_view_cache,
+        validate_cold_delete_db_path,
     },
     lifecycle::{APP_QUIT, AppLifecycleState, load_app_state, update_app_state},
     search_activity,
@@ -47,6 +48,7 @@ pub struct BackgroundLoopChannels {
     pub update_window_state_rx: Receiver<()>,
     pub search_rx: Receiver<SearchJob>,
     pub node_info_rx: Receiver<NodeInfoRequest>,
+    pub summary_rx: Receiver<ResultsSummaryRequest>,
     pub icon_viewport_rx: Receiver<(u64, Vec<SlabIndex>)>,
     pub rescan_rx: Receiver<RescanRequest>,
     pub watch_config_rx: Receiver<WatchConfigUpdate>,
@@ -345,6 +347,7 @@ pub fn run_background_event_loop(
         update_window_state_rx,
         search_rx,
         node_info_rx,
+        summary_rx,
         icon_viewport_rx,
         rescan_rx,
         watch_config_rx,
@@ -403,6 +406,25 @@ pub fn run_background_event_loop(
                 } = request;
                 let node_info_results = cache.expand_file_nodes(&slab_indices);
                 let _ = response_tx.send(node_info_results);
+            }
+            recv(summary_rx) -> request => {
+                let request = request.expect("Summary channel closed");
+                let ResultsSummaryRequest {
+                    total_count,
+                    sampled,
+                    slab_indices,
+                    response_tx,
+                } = request;
+                let (file_count, dir_count, known_size_bytes, metadata_known_count) =
+                    cache.summarize_cached_nodes(&slab_indices);
+                let _ = response_tx.send(ResultsSummaryPayload {
+                    total_count,
+                    file_count,
+                    dir_count,
+                    known_size_bytes,
+                    metadata_known_count,
+                    sampled,
+                });
             }
             recv(icon_viewport_rx) -> update => {
                 let update = update.expect("Icon viewport channel closed");

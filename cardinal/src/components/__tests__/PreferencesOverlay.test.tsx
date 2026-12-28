@@ -163,4 +163,44 @@ describe('PreferencesOverlay', () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('switches layout mode between workbench and launcher', () => {
+    const onLayoutModeChange = vi.fn();
+    render(
+      <PreferencesOverlay
+        {...baseProps}
+        layoutMode="workbench"
+        onLayoutModeChange={onLayoutModeChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByText('velo.preferences.general.layoutLauncher'));
+    expect(onLayoutModeChange).toHaveBeenCalledWith('launcher');
+  });
+
+  it('toggles clean mode and launcher hotkey preference without MCP section', () => {
+    const onCleanModeEnabledChange = vi.fn();
+    const onLaunchInLauncherModeChange = vi.fn();
+    render(
+      <PreferencesOverlay
+        {...baseProps}
+        cleanModeEnabled={true}
+        onCleanModeEnabledChange={onCleanModeEnabledChange}
+        launchInLauncherMode={false}
+        onLaunchInLauncherModeChange={onLaunchInLauncherModeChange}
+      />,
+    );
+
+    const cleanToggle = screen.getByLabelText('velo.preferences.search.cleanModeTitle');
+    fireEvent.click(cleanToggle);
+    expect(onCleanModeEnabledChange).toHaveBeenCalledWith(false);
+
+    const launcherToggle = screen.getByLabelText(
+      'velo.preferences.general.launchInLauncherModeTitle',
+    );
+    fireEvent.click(launcherToggle);
+    expect(onLaunchInLauncherModeChange).toHaveBeenCalledWith(true);
+
+    expect(screen.queryByText('velo.preferences.mcp.title')).toBeNull();
+  });
 });

@@ -61,6 +61,10 @@
       "files": "文件",
       "events": "事件"
     },
+    "summary": {
+      "dirs": "含 {{formatted}} 目录",
+      "partialSize": "已知 {{size}}"
+    },
     "lifecycle": {
       "Initializing": "正在初始化",
       "Updating": "正在更新",
@@ -195,9 +199,9 @@
     },
     "mode": {
       "label": "窗口模式",
-      "compact": "精简模式",
+      "compact": "极速浮窗",
       "workbench": "工作台模式",
-      "toggle": "切换精简/工作台模式"
+      "toggle": "切换极速浮窗/工作台模式"
     },
     "view": {
       "label": "视图",
@@ -241,7 +245,7 @@
         "about": "关于与支持"
       },
       "status": {
-        "version": "Velo 1.2.0",
+        "version": "Velo 1.3.0",
         "indexedCount": "已索引 {{formatted}} 项",
         "indexedUnknown": "本地高速索引",
         "rescan": "立即重扫",
@@ -254,9 +258,11 @@
         "languageTitle": "界面语言",
         "languageHint": "立即切换应用显示语言。",
         "layoutModeTitle": "默认窗口形态",
-        "layoutModeHint": "选择完整工作台或轻盈紧凑悬浮窗。",
-        "layoutWorkbench": "工作台",
-        "layoutCompact": "紧凑悬浮",
+        "layoutModeHint": "选择完整工作台或 Spotlight 风格极速浮窗。",
+        "layoutWorkbench": "完整工作台",
+        "layoutLauncher": "极速浮窗",
+        "launchInLauncherModeTitle": "全局热键呼出时进入极速浮窗模式",
+        "launchInLauncherModeHint": "按下全局快捷键时以 Spotlight 风格浮窗居中唤起，按 Tab 可随时展开为完整工作台。",
         "viewModeTitle": "默认结果视图",
         "viewModeHint": "在列表明细与缩略图网格间切换。",
         "viewList": "列表",
@@ -267,6 +273,8 @@
         "editorSystemDefault": "系统默认应用"
       },
       "search": {
+        "cleanModeTitle": "默认开启纯净降噪模式",
+        "cleanModeHint": "自动隐藏 node_modules、.git、系统缓存与 App 内部资源，仅保留工作文件；搜索对应关键词时自动放行。",
         "smartRankingTitle": "智能相关度排序",
         "smartRankingHint": "优先展示精准匹配、近期修改及高频打开的常用文件，无需手动切换排序。",
         "quickHomeTitle": "空搜索框快捷首页",
@@ -317,18 +325,9 @@
         "notesLabel": "更新说明",
         "unavailable": "当前环境暂不支持自动更新"
       },
-      "mcp": {
-        "title": "AI Coding 本地检索外挂（MCP）",
-        "badge": "velo-mcp",
-        "description": "配置后，Claude Code / Cursor / T3 Code 可通过 velo-mcp 在 1ms 内检索全盘文件。",
-        "shortcutLabel": "复制 @文件路径 给 AI",
-        "copyConfig": "复制 MCP 配置",
-        "copied": "已复制 MCP 配置 JSON",
-        "copyFailed": "复制失败，请检查剪贴板权限"
-      },
       "about": {
         "title": "关于与支持",
-        "version": "Velo 1.2.0",
+        "version": "Velo 1.3.0",
         "tagline": "专为 macOS 打造的极速全盘搜索工作台",
         "pills": {
           "localOnly": "100% 本地运行",
@@ -383,7 +382,7 @@
         "items": {
           "commandPalette": "快捷指令",
           "preview": "预览面板",
-          "toggleLayout": "紧凑 / 工作台",
+          "toggleLayout": "浮窗 / 工作台",
           "quickLook": "Quick Look 预览",
           "revealFinder": "Finder 中显示",
           "openItem": "打开选中项",
@@ -459,6 +458,17 @@
       "success_one": "已将 \"{{name}}\" 移到废纸篓",
       "success_other": "已将 {{count}} 个项目移到废纸篓",
       "error": "移到废纸篓失败：{{message}}"
+    },
+    "projects": {
+      "title": "项目聚合",
+      "count": "{{count}} 项",
+      "worktreeBadge": "WT",
+      "toggleArtifacts": "展开构建产物",
+      "hideArtifacts": "收起构建产物",
+      "scopeProject": "限定此项目",
+      "copyPaths": "复制源码路径",
+      "empty": "未检测到匹配的 Git 项目",
+      "otherFiles": "其他文件"
     }
   }
 }

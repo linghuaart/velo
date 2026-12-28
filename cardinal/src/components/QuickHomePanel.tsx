@@ -6,6 +6,7 @@ import { BUILTIN_SMART_PRESETS } from '../utils/veloQueryFilters';
 
 export type QuickHomePanelProps = {
   recentFiles: readonly FrecencyRecord[];
+  pinnedItems?: readonly { path: string; pinnedAt: number }[];
   quickScopes: readonly { id: string; label: string; path: string; kind: string }[];
   savedSearches: readonly SavedSearch[];
   scannedFiles: number;
@@ -14,7 +15,50 @@ export type QuickHomePanelProps = {
   onScopeDirectory: (path: string) => void;
   onApplyPreset: (query: string, directoryQuery?: string) => void;
   onBrowseAllFiles: () => void;
+  onTogglePin?: (path: string) => void;
 };
+
+const EXTENSIONLESS_FILE_NAMES = new Set([
+  'Makefile',
+  'Dockerfile',
+  'LICENSE',
+  'README',
+  'Procfile',
+  'Vagrantfile',
+  'Gemfile',
+  'Rakefile',
+  'CMakeLists',
+]);
+
+function isLikelyDirectory(filePath: string, baseName: string): boolean {
+  if (filePath.endsWith('/')) return true;
+  if (!baseName) return false;
+  if (baseName.startsWith('.')) return false;
+  if (EXTENSIONLESS_FILE_NAMES.has(baseName)) return false;
+  return !baseName.includes('.');
+}
+
+function renderItemIcon(isDir: boolean): React.JSX.Element {
+  if (isDir) {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4.5 2.5h4.8l3.2 3.2v7.8a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z" />
+      <path d="M9 2.5v3.5h3.5" />
+    </svg>
+  );
+}
+
+function formatShortcutRange(start: number, count: number): string | null {
+  if (count <= 0 || start > 9) return null;
+  const end = Math.min(9, start + count - 1);
+  return start === end ? `⌘${start} 直达` : `⌘${start}–⌘${end} 直达`;
+}
 
 function renderScopeIcon(kind: string): React.JSX.Element {
   switch (kind.toLowerCase()) {
@@ -66,6 +110,7 @@ function renderScopeIcon(kind: string): React.JSX.Element {
 
 export function QuickHomePanel({
   recentFiles,
+  pinnedItems = [],
   quickScopes,
   savedSearches,
   scannedFiles,
@@ -74,8 +119,15 @@ export function QuickHomePanel({
   onScopeDirectory,
   onApplyPreset,
   onBrowseAllFiles,
+  onTogglePin,
 }: QuickHomePanelProps): React.JSX.Element {
-  const visibleRecent = recentFiles.slice(0, 9);
+  const visiblePinned = pinnedItems;
+  const pinnedPathSet = new Set(pinnedItems.map((item) => item.path));
+  const visibleRecent = recentFiles.filter((record) => !pinnedPathSet.has(record.path)).slice(0, 9);
+  const hasAnyItem = visiblePinned.length > 0 || visibleRecent.length > 0;
+  const pinnedShortcutCount = Math.min(visiblePinned.length, 9);
+  const pinnedShortcutHint = formatShortcutRange(1, pinnedShortcutCount);
+  const recentShortcutHint = formatShortcutRange(pinnedShortcutCount + 1, visibleRecent.length);
 
   return (
     <section className="velo-home" aria-label="快捷工作台">
@@ -98,60 +150,155 @@ export function QuickHomePanel({
 
       <div className="velo-home__grid">
         <div className="velo-home__column">
-          <header className="velo-home__section-header">
-            <h2 className="velo-home__section-title">最近打开</h2>
-            {visibleRecent.length > 0 ? (
-              <span className="velo-home__section-meta">
-                {visibleRecent.length === 1 ? '⌘1 直达' : `⌘1–⌘${visibleRecent.length} 直达`}
-              </span>
-            ) : null}
-          </header>
-
-          {visibleRecent.length === 0 ? (
-            <div className="velo-home__empty">
-              <div className="velo-home__empty-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24">
-                  <circle cx="11" cy="11" r="6.5" />
-                  <path d="M16 16l4.5 4.5" />
-                </svg>
+          {!hasAnyItem ? (
+            <>
+              <header className="velo-home__section-header">
+                <h2 className="velo-home__section-title">最近打开</h2>
+              </header>
+              <div className="velo-home__empty">
+                <div className="velo-home__empty-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <circle cx="11" cy="11" r="6.5" />
+                    <path d="M16 16l4.5 4.5" />
+                  </svg>
+                </div>
+                <p className="velo-home__empty-title">敲任意关键字或拼音如 ht 立即开搜</p>
+                <p className="velo-home__empty-desc">
+                  打开过的文件会自动记录在此，按使用频率与最近时间智能排序。
+                </p>
               </div>
-              <p className="velo-home__empty-title">敲任意关键字或拼音如 ht 立即开搜</p>
-              <p className="velo-home__empty-desc">
-                打开过的文件会自动记录在此，按使用频率与最近时间智能排序。
-              </p>
-            </div>
+            </>
           ) : (
-            <ul className="velo-home__recent-list">
-              {visibleRecent.map((record, index) => {
-                const { name, directory } = splitPath(record.path);
-                return (
-                  <li key={record.path} className="velo-home__recent-item">
-                    <button
-                      type="button"
-                      className="velo-home-recent-row"
-                      onClick={() => onOpenFile(record.path)}
-                      onContextMenu={(event) => {
-                        event.preventDefault();
-                        onRevealInFinder(record.path);
-                      }}
-                      title={`${record.path}（右键在访达中显示）`}
-                    >
-                      <span className="velo-home-recent-row__icon" aria-hidden="true">
-                        <svg viewBox="0 0 16 16">
-                          <path d="M4.5 2.5h4.8l3.2 3.2v7.8a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z" />
-                          <path d="M9 2.5v3.5h3.5" />
-                        </svg>
+            <>
+              {visiblePinned.length > 0 ? (
+                <div className="velo-home__group">
+                  <header className="velo-home__section-header">
+                    <h2 className="velo-home__section-title">
+                      <span className="velo-home__pinned-star" aria-hidden="true">
+                        ★
                       </span>
-                      <span className="velo-home-recent-row__body">
-                        <span className="velo-home-recent-row__name">{name || record.path}</span>
-                        <span className="velo-home-recent-row__dir">{directory}</span>
-                      </span>
-                      <kbd className="velo-row-kbd">⌘{index + 1}</kbd>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                      置顶收藏
+                    </h2>
+                    {pinnedShortcutHint ? (
+                      <span className="velo-home__section-meta">{pinnedShortcutHint}</span>
+                    ) : null}
+                  </header>
+                  <ul className="velo-home__pinned-list">
+                    {visiblePinned.map((item, index) => {
+                      const { name, directory } = splitPath(item.path);
+                      const isDir = isLikelyDirectory(item.path, name);
+                      const shortcutNum = index + 1;
+                      return (
+                        <li key={item.path} className="velo-home__recent-item velo-home__item-row">
+                          <button
+                            type="button"
+                            className="velo-home-recent-row"
+                            onClick={() => onOpenFile(item.path)}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              onRevealInFinder(item.path);
+                            }}
+                            title={`${item.path}（右键在访达中显示）`}
+                          >
+                            <span className="velo-home-recent-row__icon" aria-hidden="true">
+                              {renderItemIcon(isDir)}
+                            </span>
+                            <span className="velo-home-recent-row__body">
+                              <span className="velo-home-recent-row__name">{name || item.path}</span>
+                              <span className="velo-home-recent-row__dir">{directory}</span>
+                            </span>
+                            {shortcutNum <= 9 ? (
+                              <kbd className="velo-row-kbd">⌘{shortcutNum}</kbd>
+                            ) : null}
+                          </button>
+                          {onTogglePin ? (
+                            <button
+                              type="button"
+                              className="velo-home-pin-btn is-pinned"
+                              title="取消置顶"
+                              aria-label="取消置顶"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onTogglePin(item.path);
+                              }}
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M8 2.2l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57L8 2.2z" />
+                              </svg>
+                            </button>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+
+              {visiblePinned.length > 0 && visibleRecent.length > 0 ? (
+                <div className="velo-home__section-divider" aria-hidden="true" />
+              ) : null}
+
+              {visibleRecent.length > 0 ? (
+                <div className="velo-home__group">
+                  <header className="velo-home__section-header">
+                    <h2 className="velo-home__section-title">最近打开</h2>
+                    {recentShortcutHint ? (
+                      <span className="velo-home__section-meta">{recentShortcutHint}</span>
+                    ) : null}
+                  </header>
+                  <ul className="velo-home__recent-list">
+                    {visibleRecent.map((record, index) => {
+                      const { name, directory } = splitPath(record.path);
+                      const isDir = isLikelyDirectory(record.path, name);
+                      const shortcutNum = visiblePinned.length + index + 1;
+                      return (
+                        <li key={record.path} className="velo-home__recent-item velo-home__item-row">
+                          <button
+                            type="button"
+                            className="velo-home-recent-row"
+                            onClick={() => onOpenFile(record.path)}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              onRevealInFinder(record.path);
+                            }}
+                            title={`${record.path}（右键在访达中显示）`}
+                          >
+                            <span className="velo-home-recent-row__icon" aria-hidden="true">
+                              {renderItemIcon(isDir)}
+                            </span>
+                            <span className="velo-home-recent-row__body">
+                              <span className="velo-home-recent-row__name">
+                                {name || record.path}
+                              </span>
+                              <span className="velo-home-recent-row__dir">{directory}</span>
+                            </span>
+                            {shortcutNum <= 9 ? (
+                              <kbd className="velo-row-kbd">⌘{shortcutNum}</kbd>
+                            ) : null}
+                          </button>
+                          {onTogglePin ? (
+                            <button
+                              type="button"
+                              className="velo-home-pin-btn"
+                              title="置顶到首页"
+                              aria-label="置顶到首页"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onTogglePin(record.path);
+                              }}
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M8 2.2l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57L8 2.2z" />
+                              </svg>
+                            </button>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+            </>
           )}
         </div>
 
