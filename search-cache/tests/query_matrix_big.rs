@@ -162,6 +162,7 @@ fn case_insensitive_option_matrix() {
     let (mut cache, _temp_dir) = build_cache();
     let opts = SearchOptions {
         case_insensitive: true,
+        ..Default::default()
     };
     let insensitive = cache
         .search_with_options("readme.md", opts, CancellationToken::noop())
@@ -171,6 +172,7 @@ fn case_insensitive_option_matrix() {
         .len();
     let opts = SearchOptions {
         case_insensitive: false,
+        ..Default::default()
     };
     let sensitive = cache
         .search_with_options("readme.md", opts, CancellationToken::noop())

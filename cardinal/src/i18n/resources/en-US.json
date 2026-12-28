@@ -1,9 +1,9 @@
 {
   "search": {
     "placeholder": {
-      "files": "Search for files and folders...",
-      "events": "Filter events by path or name...",
-      "directory": "Folder scope..."
+      "files": "Search files, paths, or pinyin (e.g. *.pdf, size:>100MB)…",
+      "events": "Filter events by path or name…",
+      "directory": "Scope to folder…"
     },
     "options": {
       "caseSensitive": "Toggle case-sensitive matching",
@@ -46,6 +46,8 @@
     "openItem": "Open",
     "quickLook": "QuickLook",
     "revealInFinder": "Reveal in Finder",
+    "openInTerminal": "Open Folder in Terminal",
+    "moveToTrash": "Move to Trash",
     "copyFile": "Copy File",
     "copyFiles": "Copy Files",
     "copyFilename": "Copy Filename",
@@ -71,7 +73,7 @@
       "settings": "Open preferences"
     },
     "rescan": {
-      "disabledHint": "Rescan becomes available once Cardinal is ready.",
+      "disabledHint": "Rescan becomes available once Velo is ready.",
       "enabledHint": "Trigger a full filesystem rescan.",
       "errorCountSuffix": " {{formatted}} filesystem errors have occurred, rescan is suggested."
     },
@@ -86,11 +88,11 @@
   "app": {
     "fullDiskAccess": {
       "title": "Full Disk Access Required",
-      "description": "Cardinal needs macOS Full Disk Access to index and monitor files across your system. Please enable Full Disk Access for Cardinal in System Settings.",
+      "description": "Velo needs macOS Full Disk Access to index and monitor files across your system. Please enable Full Disk Access for Velo in System Settings.",
       "steps": {
         "one": "Open System Settings > Privacy & Security > Full Disk Access.",
-        "two": "Click the lock to make changes and enable Cardinal.",
-        "three": "When prompted, allow macOS to restart Cardinal."
+        "two": "Click the lock to make changes and enable Velo.",
+        "three": "When prompted, allow macOS to restart Velo."
       },
       "status": {
         "checking": "Checking permission status...",
@@ -122,7 +124,7 @@
   },
   "preferences": {
     "title": "Preferences",
-    "heading": "Make Cardinal yours",
+    "heading": "Make Velo yours",
     "subtitle": "Adjust appearance and language to your liking.",
     "appearance": "Appearance",
     "themeHint": "Choose light, dark, or follow the system.",
@@ -152,8 +154,8 @@
     }
   },
   "tray": {
-    "open": "Open Cardinal",
-    "quit": "Quit Cardinal"
+    "open": "Open Velo",
+    "quit": "Quit Velo"
   },
   "watchRoot": {
     "label": "Monitor root path",
@@ -163,7 +165,7 @@
       "absolute": "Please enter an absolute path starting with '/' or '~'."
     },
     "title": "Choose monitor root path",
-    "description": "Cardinal will index and monitor files under this directory. You can change it later in Preferences.",
+    "description": "Velo will index and monitor files under this directory. You can change it later in Preferences.",
     "action": "Start indexing"
   },
   "ignorePaths": {
@@ -178,6 +180,286 @@
     "help": "One path per line; included paths stay indexed even under an ignored parent.",
     "errors": {
       "absolute": "Each path must start with '/' or '~'."
+    }
+  },
+  "velo": {
+    "filters": {
+      "all": "All",
+      "images": "Images",
+      "documents": "Documents",
+      "videos": "Videos",
+      "audio": "Audio",
+      "archives": "Archives",
+      "code": "Code",
+      "folders": "Folders",
+      "clear": "Clear filters"
+    },
+    "mode": {
+      "label": "Window mode",
+      "compact": "Compact",
+      "workbench": "Workbench",
+      "toggle": "Toggle compact / workbench mode"
+    },
+    "view": {
+      "label": "View",
+      "list": "List",
+      "grid": "Grid",
+      "toggle": "Toggle list / grid view"
+    },
+    "preview": {
+      "title": "Preview Inspector",
+      "empty": "Select a file to inspect preview and details",
+      "loading": "Loading preview...",
+      "unavailable": "Preview unavailable for this file",
+      "toggle": "Toggle preview inspector",
+      "metadata": {
+        "type": "Kind",
+        "size": "Size",
+        "path": "Path",
+        "modified": "Modified",
+        "created": "Created",
+        "dimensions": "Dimensions"
+      }
+    },
+    "commandPalette": {
+      "placeholder": "Type a command or search actions...",
+      "empty": "No matching commands",
+      "title": "Command Palette",
+      "groups": {
+        "navigation": "Navigation",
+        "view": "View",
+        "actions": "Actions",
+        "presets": "Smart Presets"
+      }
+    },
+    "preferences": {
+      "subtitle": "Appearance, search behavior, indexing scope, and shortcuts.",
+      "sections": {
+        "general": "General",
+        "search": "Search",
+        "indexing": "Indexing",
+        "shortcuts": "Shortcuts",
+        "about": "About & Support"
+      },
+      "status": {
+        "version": "Velo 1.2.0",
+        "indexedCount": "{{formatted}} indexed",
+        "indexedUnknown": "Fast local index",
+        "rescan": "Rescan now",
+        "rescanning": "Scanning…",
+        "unsaved": "Indexing path changes require Save to apply"
+      },
+      "general": {
+        "appearanceTitle": "Appearance",
+        "appearanceHint": "Choose light, dark, or match your system.",
+        "languageTitle": "Language",
+        "languageHint": "Switch the interface language immediately.",
+        "layoutModeTitle": "Default window layout",
+        "layoutModeHint": "Choose between the full workbench and compact launcher.",
+        "layoutWorkbench": "Workbench",
+        "layoutCompact": "Compact",
+        "viewModeTitle": "Default result view",
+        "viewModeHint": "Switch between detailed rows and thumbnail grid.",
+        "viewList": "List",
+        "viewGrid": "Grid",
+        "trayIconHint": "Hide the Dock icon and keep Velo in the menu bar.",
+        "preferredEditorTitle": "Default external editor",
+        "preferredEditorHint": "Used when opening files in an external editor.",
+        "editorSystemDefault": "System Default"
+      },
+      "search": {
+        "smartRankingTitle": "Smart relevance ranking",
+        "smartRankingHint": "Prioritizes exact matches, recently modified, and frequently opened files without manual sorting.",
+        "quickHomeTitle": "Quick home when search is empty",
+        "quickHomeHint": "Shows recent items, favorite folders, and smart presets when the query is blank.",
+        "pinyinTitle": "Pinyin & initial matching",
+        "pinyinHint": "Type ht or hetong to match Chinese filenames. Turn off for strict English matching.",
+        "hideOnOpenTitle": "Hide window after opening",
+        "hideOnOpenHint": "Automatically dismiss Velo after opening an item with Enter or double-click.",
+        "clearOnQuickLaunchTitle": "Clear query on quick launch",
+        "clearOnQuickLaunchHint": "Start with an empty search bar whenever opened via global shortcut.",
+        "sortingLimitHint": "Disables live sorting above this result count to keep scrolling instant."
+      },
+      "cache": {
+        "title": "Index Cache",
+        "subtitle": "Inspect the local database size and freshness, or run a warm/cold rebuild.",
+        "dbBadge": "velo.db",
+        "sizeLabel": "Database Size",
+        "notPersisted": "Not persisted yet",
+        "lastUpdatedLabel": "Last Updated",
+        "indexedLabel": "Indexed Items",
+        "unknown": "—",
+        "refresh": "Refresh cache info",
+        "warmRescan": "Quick Calibration (Warm Rescan)",
+        "warmRescanning": "Calibrating…",
+        "coldRebuild": "Clear Cache & Full Rebuild",
+        "coldRebuilding": "Rebuilding…",
+        "confirmPrompt": "Clear velo.db and run a cold rescan?",
+        "confirmAction": "Confirm Rebuild",
+        "cancelAction": "Cancel",
+        "rebuildError": "Failed to rebuild cache. Please try again."
+      },
+      "updater": {
+        "title": "Software Update",
+        "currentVersion": "Current version {{version}}",
+        "availableBadge": "Update available",
+        "check": "Check for Updates",
+        "checking": "Checking…",
+        "install": "Download & Restart",
+        "downloading": "Downloading… {{percent}}%",
+        "ready": "Downloaded, restarting…",
+        "statusIdle": "Automatic silent checks run after launch",
+        "statusChecking": "Checking for the latest release…",
+        "statusUpToDate": "You're up to date",
+        "statusAvailable": "Version v{{version}} is available",
+        "statusDownloading": "Downloading v{{version}}… {{percent}}%",
+        "statusReady": "Update ready — restarting to install",
+        "statusError": "Failed to check or download update",
+        "notesLabel": "Release notes",
+        "unavailable": "Auto-update is unavailable in this environment"
+      },
+      "mcp": {
+        "title": "AI Coding Local Search Bridge (MCP)",
+        "badge": "velo-mcp",
+        "description": "Connect velo-mcp so Claude Code, Cursor, and T3 Code can search your entire disk in 1ms.",
+        "shortcutLabel": "Copy @file path for AI",
+        "copyConfig": "Copy MCP Config",
+        "copied": "MCP config JSON copied",
+        "copyFailed": "Copy failed — check clipboard permissions"
+      },
+      "about": {
+        "title": "About & Support",
+        "version": "Velo 1.2.0",
+        "tagline": "Blazing-fast local search workbench crafted for macOS",
+        "pills": {
+          "localOnly": "100% Local",
+          "zeroTelemetry": "Zero Telemetry",
+          "mitOpenSource": "MIT Open Source"
+        },
+        "author": {
+          "title": "Maker & Open Source",
+          "name": "Jason (linghuaart)",
+          "role": "Indie Developer · Creator of Velo",
+          "note": "Built for anyone who wants a fast, thoughtfully designed, zero-friction, privacy-first macOS search tool. If Velo saves you time every day, consider sharing it or buying me a coffee.",
+          "x": "@waterxig",
+          "github": "GitHub",
+          "upstream": "cardisoft/cardinal (MIT)"
+        },
+        "donate": {
+          "title": "Support & Contact",
+          "caption": "Buy me a coffee or scan to share feedback",
+          "alipayTitle": "Alipay Tip",
+          "alipayHint": "Scan with Alipay to buy me a coffee",
+          "whatsappTitle": "WhatsApp",
+          "whatsappHint": "Scan with WhatsApp for feedback & chat",
+          "qrPending": "QR code unavailable",
+          "zoomHint": "Click to enlarge QR code",
+          "closeZoom": "Close enlarged QR code",
+          "disclaimer": "Completely optional · Every feature stays free forever with no paywall"
+        }
+      },
+      "indexing": {
+        "chooseFolder": "Choose Folder…",
+        "addFolder": "Add Folder…",
+        "quickRootsLabel": "Quick roots",
+        "rootAllDisk": "Entire Disk (/)",
+        "rootHome": "Home (~)",
+        "ignorePresetsLabel": "Common noisy folders (click to toggle)",
+        "includeHint": "Always indexed even if a parent directory is ignored.",
+        "pickerFailed": "Could not open folder picker. Enter an absolute path directly."
+      },
+      "shortcuts": {
+        "quickLaunchTitle": "Global quick launch shortcut",
+        "quickLaunchHint": "Press from any app to instantly show or hide Velo.",
+        "record": "Record Shortcut",
+        "recording": "Press keys… (Esc to cancel)",
+        "restoreDefault": "Reset",
+        "savedSuccess": "Shortcut updated",
+        "recordNeedModifier": "Include at least one modifier key (⌘, ⌥, or ⌃).",
+        "recordFailed": "Could not register shortcut. It may conflict with another app.",
+        "unavailable": "Shortcut editing is not available in this environment.",
+        "cheatSheetTitle": "Essential shortcuts",
+        "syntaxTitle": "Search syntax (click to try)",
+        "syntaxHint": "Click an example to close preferences and run it in search.",
+        "items": {
+          "commandPalette": "Command Palette",
+          "preview": "Preview Inspector",
+          "toggleLayout": "Compact / Workbench",
+          "quickLook": "Quick Look",
+          "revealFinder": "Reveal in Finder",
+          "openItem": "Open item",
+          "copyFile": "Copy file",
+          "copyPath": "Copy full path",
+          "focusSearch": "Focus search"
+        },
+        "syntax": {
+          "pdfLarge": "Large PDFs",
+          "modifiedToday": "Modified today",
+          "inDesktop": "In Desktop",
+          "tagWork": "Work tag",
+          "contentTodo": "Content contains TODO",
+          "pinyinSample": "Pinyin initials"
+        }
+      }
+    },
+    "onboarding": {
+      "title": "Enable Full Disk Access",
+      "subtitle": "Unlock millisecond search across your entire Mac, or start right away in Personal Mode.",
+      "recommendedBadge": "Recommended · Drag to Allow",
+      "dragLabel": "Drag Velo into System Settings",
+      "dragHint": "Drop the tile directly into the Full Disk Access list",
+      "steps": {
+        "one": "Click below to open Full Disk Access in System Settings.",
+        "two": "Drag Velo into the list and turn the toggle on (or click + to add it).",
+        "three": "Restart Velo when prompted to activate full-disk indexing."
+      },
+      "pitfallTitle": "Heads-up:",
+      "pitfallBody": "Avoid renaming or moving Velo.app while granting permission. If the toggle doesn't apply, quit and reopen Velo.",
+      "openSettings": "Open System Settings",
+      "usePersonalMode": "Use Personal Mode for Now",
+      "pollingChecking": "Checking permission status…",
+      "pollingWaiting": "Waiting for permission — detected automatically once enabled",
+      "pollingGranted": "Full Disk Access detected",
+      "fdaBannerText": "Personal Mode active — enable Full Disk Access to index your entire Mac",
+      "fdaBannerAction": "Unlock Full Disk"
+    },
+    "home": {
+      "title": "Quick Home",
+      "subtitle": "Type a keyword, pinyin, or filter syntax — or jump straight into a favorite scope",
+      "scopesTitle": "Scopes",
+      "scopeAll": "All Files",
+      "scopeDesktop": "Desktop",
+      "scopeDocuments": "Documents",
+      "scopeDownloads": "Downloads",
+      "scopePictures": "Pictures",
+      "scopeProjects": "Projects",
+      "recentTitle": "Recent Items",
+      "recentEmpty": "Files you open will appear here automatically",
+      "presetsTitle": "Smart Presets",
+      "clearRecent": "Clear",
+      "openHint": "Press ⌘1–⌘9 to open the top 9 results"
+    },
+    "presets": {
+      "title": "Smart Presets",
+      "largeFiles": "Large files (>100MB)",
+      "recentWeek": "Last 7 days",
+      "recentMonth": "Last 30 days",
+      "screenshots": "Screenshots",
+      "downloads": "Downloads",
+      "duplicates": "Possible duplicates",
+      "save": "Save current as preset",
+      "delete": "Delete preset"
+    },
+    "trash": {
+      "action": "Move to Trash",
+      "confirmTitle": "Move to Trash?",
+      "confirmMessage_one": "Are you sure you want to move \"{{name}}\" to the Trash?",
+      "confirmMessage_other": "Are you sure you want to move {{count}} selected items to the Trash?",
+      "confirm": "Move to Trash",
+      "cancel": "Cancel",
+      "success_one": "Moved \"{{name}}\" to Trash",
+      "success_other": "Moved {{count}} items to Trash",
+      "error": "Failed to move to Trash: {{message}}"
     }
   }
 }

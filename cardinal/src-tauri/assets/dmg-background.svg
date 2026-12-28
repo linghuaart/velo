@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400" fill="none">
+  <defs>
+    <!-- Deep titanium-graphite DMG canvas -->
+    <linearGradient id="dmgBg" x1="330" y1="0" x2="330" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191C23" />
+      <stop offset="48%" stop-color="#111318" />
+      <stop offset="100%" stop-color="#0C0D11" />
+    </linearGradient>
+
+    <!-- Ultra-subtle radial top sheen -->
+    <radialGradient id="topSheen" cx="330" cy="40" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.065" />
+      <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.018" />
+      <stop offset="100%" stop-color="#0C0D11" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle warm ambient glow around center transfer arrow -->
+    <filter id="glowBlur" x="-50%" y="-80%" width="200%" height="260%">
+      <feGaussianBlur stdDeviation="20" />
+    </filter>
+    <radialGradient id="arrowGlow" cx="330" cy="200" r="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5A36" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#FF5A36" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FF5A36" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Frosted drop-target subtle surface fills -->
+    <radialGradient id="slotFill" cx="0.5" cy="0.3" r="0.7">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.055" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.012" />
+    </radialGradient>
+
+    <!-- Mini emblem blade gradients -->
+    <linearGradient id="miniLeft" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+    <linearGradient id="miniRight" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#8796AB" />
+    </linearGradient>
+    <linearGradient id="arrowGrad" x1="274" y1="200" x2="386" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5A36" stop-opacity="0.22" />
+      <stop offset="48%" stop-color="#FF5A36" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#FF3B30" stop-opacity="1" />
+    </linearGradient>
+    <linearGradient id="hairlineRule" x1="80" y1="0" x2="580" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0" />
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect width="660" height="400" fill="url(#dmgBg)" />
+  <rect width="660" height="400" fill="url(#topSheen)" />
+
+  <!-- Subtle precision grid ticks in outer corners for industrial polish -->
+  <g stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1" stroke-linecap="round">
+    <line x1="24" y1="24" x2="36" y2="24" />
+    <line x1="24" y1="24" x2="24" y2="36" />
+    <line x1="636" y1="24" x2="624" y2="24" />
+    <line x1="636" y1="24" x2="636" y2="36" />
+    <line x1="24" y1="376" x2="36" y2="376" />
+    <line x1="24" y1="376" x2="24" y2="364" />
+    <line x1="636" y1="376" x2="624" y2="376" />
+    <line x1="636" y1="376" x2="636" y2="364" />
+  </g>
+
+  <!-- Top Header (y=36..88): Crisp mini Velo emblem + wordmark + tagline -->
+  <g>
+    <!-- Centered lockup group: mini emblem + "Velo" -->
+    <g transform="translate(287.5, 34)">
+      <!-- Mini dark tile border -->
+      <rect x="0" y="0" width="28" height="28" rx="7" fill="#1C2028" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1" />
+      <!-- Mini sculpted V -->
+      <path d="M 6.2 8.2 L 9.8 8.2 L 14 16.3 L 14 21.8 L 6.2 8.2 Z" fill="url(#miniLeft)" />
+      <path d="M 21.8 8.2 L 18.2 8.2 L 14 16.3 L 14 21.8 L 21.8 8.2 Z" fill="url(#miniRight)" />
+      <!-- Tiny vermilion dot -->
+      <circle cx="14" cy="10.4" r="1.9" fill="#FF5A36" />
+    </g>
+
+    <text
+      x="324.5"
+      y="56"
+      fill="#F1F5F9"
+      font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif"
+      font-size="22"
+      font-weight="600"
+      letter-spacing="-0.4"
+    >Velo</text>
+
+    <text
+      x="330"
+      y="80"
+      text-anchor="middle"
+      fill="#94A3B8"
+      font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif"
+      font-size="12"
+      font-weight="400"
+      letter-spacing="0.4"
+    >极速全盘搜索工作台 · macOS</text>
+  </g>
+
+  <!-- Subtle top divider -->
+  <line x1="80" y1="98" x2="580" y2="98" stroke="url(#hairlineRule)" stroke-width="1" />
+
+  <!-- Ambient warm halo behind drag arrow -->
+  <ellipse cx="330" cy="200" rx="72" ry="30" fill="url(#arrowGlow)" filter="url(#glowBlur)" />
+
+  <!-- Left Drop-Target Ring (precisely centered at 185, 200 for Velo.app) -->
+  <g transform="translate(185, 200)">
+    <circle cx="0" cy="0" r="82" fill="url(#slotFill)" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="1.2" />
+    <circle cx="0" cy="0" r="70" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1" stroke-dasharray="3 5" />
+    <!-- Subtle cardinal guide ticks -->
+    <g stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1" stroke-linecap="round">
+      <line x1="0" y1="-87" x2="0" y2="-79" />
+      <line x1="0" y1="79" x2="0" y2="87" />
+      <line x1="-87" y1="0" x2="-79" y2="0" />
+      <line x1="79" y1="0" x2="87" y2="0" />
+    </g>
+  </g>
+
+  <!-- Right Drop-Target Ring (precisely centered at 475, 200 for Applications) -->
+  <g transform="translate(475, 200)">
+    <circle cx="0" cy="0" r="82" fill="url(#slotFill)" stroke="#FF5A36" stroke-opacity="0.22" stroke-width="1.2" />
+    <circle cx="0" cy="0" r="70" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1" stroke-dasharray="3 5" />
+    <g stroke="#FF5A36" stroke-opacity="0.32" stroke-width="1" stroke-linecap="round">
+      <line x1="0" y1="-87" x2="0" y2="-79" />
+      <line x1="0" y1="79" x2="0" y2="87" />
+      <line x1="-87" y1="0" x2="-79" y2="0" />
+      <line x1="79" y1="0" x2="87" y2="0" />
+    </g>
+  </g>
+
+  <!-- Sleek horizontal Signal Vermilion drag arrow at y=200 -->
+  <g>
+    <!-- Faint track ticks -->
+    <circle cx="282" cy="200" r="2" fill="#FF5A36" fill-opacity="0.35" />
+    <circle cx="294" cy="200" r="2" fill="#FF5A36" fill-opacity="0.52" />
+    <!-- Primary tapered line -->
+    <line x1="306" y1="200" x2="376" y2="200" stroke="url(#arrowGrad)" stroke-width="2.4" stroke-linecap="round" />
+    <!-- Crisp chevron arrowhead -->
+    <path d="M 366 190 L 378 200 L 366 210" fill="none" stroke="#FF4A32" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Bottom instruction line (y=356) -->
+  <line x1="120" y1="328" x2="540" y2="328" stroke="url(#hairlineRule)" stroke-width="1" />
+  <text
+    x="330"
+    y="356"
+    text-anchor="middle"
+    fill="#94A3B8"
+    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif"
+    font-size="12.5"
+    font-weight="400"
+    letter-spacing="0.2"
+  >将 <tspan fill="#E2E8F0" font-weight="500">Velo</tspan> 拖拽到右侧 <tspan fill="#E2E8F0" font-weight="500">Applications</tspan> 文件夹完成安装</text>
+</svg>

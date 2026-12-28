@@ -5,7 +5,7 @@ use crate::{
         QuickLookItemInput, close_preview_panel, toggle_preview_panel, update_preview_panel,
     },
     search_activity,
-    sort::{SortEntry, SortStatePayload, sort_entries},
+    sort::{SortEntry, SortStatePayload, rank_entries_smart, sort_entries},
     window_controls::{activate_main_window_impl, hide_main_window_impl, toggle_main_window_impl},
 };
 use anyhow::{Result, anyhow};
@@ -24,7 +24,7 @@ use search_cache::{
 };
 use search_cancel::CancellationToken;
 use serde::{Deserialize, Serialize};
-use std::{cell::LazyCell, process::Command};
+use std::{cell::LazyCell, process::Command, sync::Arc};
 use tauri::{ActivationPolicy, AppHandle, State};
 use tracing::{error, info, warn};
 
@@ -36,16 +36,39 @@ pub struct WatchConfigUpdate {
     pub scan_cancellation_token: CancellationToken,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchOptionsPayload {
     #[serde(default)]
     pub case_insensitive: bool,
+    #[serde(default = "default_true")]
+    pub pinyin_enabled: bool,
+}
+
+impl Default for SearchOptionsPayload {
+    fn default() -> Self {
+        Self {
+            case_insensitive: false,
+            pinyin_enabled: true,
+        }
+    }
 }
 
 impl From<SearchOptionsPayload> for SearchOptions {
-    fn from(SearchOptionsPayload { case_insensitive }: SearchOptionsPayload) -> Self {
-        SearchOptions { case_insensitive }
+    fn from(
+        SearchOptionsPayload {
+            case_insensitive,
+            pinyin_enabled,
+        }: SearchOptionsPayload,
+    ) -> Self {
+        SearchOptions {
+            case_insensitive,
+            pinyin_enabled,
+        }
     }
 }
 
@@ -63,19 +86,45 @@ pub struct NodeInfoRequest {
     pub response_tx: Sender<Vec<SearchResultNode>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RescanRequest {
+    pub token: CancellationToken,
+    pub cold_delete_db: bool,
+}
+
 #[derive(Default)]
-struct SortedViewCache {
+pub(crate) struct SortedViewCache {
     slab_indices: Vec<SlabIndex>,
     nodes: Vec<SearchResultNode>,
+}
+
+pub(crate) type SharedSortedViewCache = Arc<Mutex<Option<SortedViewCache>>>;
+
+pub(crate) fn clear_sorted_view_cache(cache: &SharedSortedViewCache) {
+    *cache.lock() = None;
+}
+
+pub(crate) fn validate_cold_delete_db_path(db_path: &std::path::Path) -> Result<(), String> {
+    let is_velo_db = db_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "velo.db");
+    if !is_velo_db {
+        return Err(format!(
+            "Refusing to remove unexpected cache path: {}",
+            db_path.display()
+        ));
+    }
+    Ok(())
 }
 
 pub struct SearchState {
     search_tx: Sender<SearchJob>,
     node_info_tx: Sender<NodeInfoRequest>,
     icon_viewport_tx: Sender<(u64, Vec<SlabIndex>)>,
-    rescan_tx: Sender<CancellationToken>,
+    rescan_tx: Sender<RescanRequest>,
     watch_config_tx: Sender<WatchConfigUpdate>,
-    sorted_view_cache: Mutex<Option<SortedViewCache>>,
+    sorted_view_cache: SharedSortedViewCache,
     pub(crate) update_window_state_tx: Sender<()>,
 }
 
@@ -84,8 +133,9 @@ impl SearchState {
         search_tx: Sender<SearchJob>,
         node_info_tx: Sender<NodeInfoRequest>,
         icon_viewport_tx: Sender<(u64, Vec<SlabIndex>)>,
-        rescan_tx: Sender<CancellationToken>,
+        rescan_tx: Sender<RescanRequest>,
         watch_config_tx: Sender<WatchConfigUpdate>,
+        sorted_view_cache: SharedSortedViewCache,
         update_window_state_tx: Sender<()>,
     ) -> Self {
         Self {
@@ -94,7 +144,7 @@ impl SearchState {
             icon_viewport_tx,
             rescan_tx,
             watch_config_tx,
-            sorted_view_cache: Mutex::new(None),
+            sorted_view_cache,
             update_window_state_tx,
         }
     }
@@ -367,6 +417,49 @@ pub fn get_nodes_info(
         .collect()
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheInfoPayload {
+    pub db_path: String,
+    pub db_exists: bool,
+    pub db_size_bytes: u64,
+    pub last_modified: Option<i64>,
+}
+
+pub(crate) fn inspect_cache_file(path: Option<&std::path::Path>) -> CacheInfoPayload {
+    let Some(path) = path else {
+        return CacheInfoPayload {
+            db_path: String::new(),
+            db_exists: false,
+            db_size_bytes: 0,
+            last_modified: None,
+        };
+    };
+
+    let db_path = path.to_string_lossy().into_owned();
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let last_modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+            CacheInfoPayload {
+                db_path,
+                db_exists: true,
+                db_size_bytes: meta.len(),
+                last_modified,
+            }
+        }
+        Err(_) => CacheInfoPayload {
+            db_path,
+            db_exists: false,
+            db_size_bytes: 0,
+            last_modified: None,
+        },
+    }
+}
+
 #[tauri::command(async)]
 pub fn get_sorted_view(
     results: Vec<SlabIndex>,
@@ -391,6 +484,43 @@ pub fn get_sorted_view(
 }
 
 #[tauri::command(async)]
+pub fn get_smart_ranked_view(
+    results: Vec<SlabIndex>,
+    query: String,
+    frecency_scores: std::collections::HashMap<String, f64>,
+    limit: Option<usize>,
+    state: State<'_, SearchState>,
+) -> Vec<SlabIndex> {
+    let max_items = limit.unwrap_or(5000);
+    if results.is_empty() || results.len() > max_items {
+        return results;
+    }
+
+    let nodes = state.fetch_sorted_nodes(&results);
+    let mut entries: Vec<SortEntry> = results
+        .into_iter()
+        .zip(nodes)
+        .map(|(slab_index, node)| SortEntry::new(slab_index, node))
+        .collect();
+
+    let home_dir = std::env::var("HOME").ok();
+    let now_unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    rank_entries_smart(
+        &mut entries,
+        &query,
+        home_dir.as_deref(),
+        &frecency_scores,
+        now_unix_secs,
+    );
+
+    entries.into_iter().map(|entry| entry.slab_index).collect()
+}
+
+#[tauri::command(async)]
 pub fn update_icon_viewport(id: u64, viewport: Vec<SlabIndex>, state: State<'_, SearchState>) {
     if let Err(e) = state.icon_viewport_tx.send((id, viewport)) {
         error!("Failed to send icon viewport update: {e:?}");
@@ -402,9 +532,34 @@ pub async fn get_app_status() -> String {
     load_app_state().as_str().to_string()
 }
 
+#[tauri::command]
+pub async fn get_cache_info() -> CacheInfoPayload {
+    inspect_cache_file(crate::DB_PATH.get().map(std::path::PathBuf::as_path))
+}
+
+#[tauri::command]
+pub async fn rebuild_cache_cold(state: State<'_, SearchState>) -> Result<(), String> {
+    if let Some(db_path) = crate::DB_PATH.get() {
+        validate_cold_delete_db_path(db_path)?;
+    }
+
+    state
+        .rescan_tx
+        .send(RescanRequest {
+            token: CancellationToken::new_scan(),
+            cold_delete_db: true,
+        })
+        .map_err(|e| format!("Failed to request cold rescan: {e:?}"))?;
+
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn trigger_rescan(state: State<'_, SearchState>) {
-    if let Err(e) = state.rescan_tx.send(CancellationToken::new_scan()) {
+    if let Err(e) = state.rescan_tx.send(RescanRequest {
+        token: CancellationToken::new_scan(),
+        cold_delete_db: false,
+    }) {
         error!("Failed to request rescan: {e:?}");
     }
 }
@@ -571,10 +726,39 @@ mod tests {
     }
 
     #[test]
+    fn search_options_payload_defaults_pinyin_enabled_true() {
+        let default_payload = SearchOptionsPayload::default();
+        assert!(!default_payload.case_insensitive);
+        assert!(default_payload.pinyin_enabled);
+
+        let empty: SearchOptionsPayload = serde_json::from_str("{}").unwrap();
+        assert!(!empty.case_insensitive);
+        assert!(empty.pinyin_enabled);
+
+        let ci_only: SearchOptionsPayload =
+            serde_json::from_str(r#"{"caseInsensitive": true}"#).unwrap();
+        assert!(ci_only.case_insensitive);
+        assert!(ci_only.pinyin_enabled);
+
+        let disabled: SearchOptionsPayload =
+            serde_json::from_str(r#"{"caseInsensitive": true, "pinyinEnabled": false}"#).unwrap();
+        let converted = SearchOptions::from(disabled);
+        assert!(converted.case_insensitive);
+        assert!(!converted.pinyin_enabled);
+    }
+
+    #[test]
     fn normalize_rejects_relative_paths_and_tilde_users() {
         assert_eq!(normalize_path_input("relative/path"), None);
         assert_eq!(normalize_path_input("./relative"), None);
         assert_eq!(normalize_path_input("~someone"), None);
         assert_eq!(normalize_path_input("~someone/Documents"), None);
+    }
+
+    #[test]
+    fn validate_cold_delete_db_path_checks_filename() {
+        assert!(validate_cold_delete_db_path(std::path::Path::new("/tmp/app/velo.db")).is_ok());
+        assert!(validate_cold_delete_db_path(std::path::Path::new("/tmp/app/other.db")).is_err());
+        assert!(validate_cold_delete_db_path(std::path::Path::new("/tmp/app")).is_err());
     }
 }

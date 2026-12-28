@@ -15,6 +15,11 @@ const EXPECTED_DEFAULT_IGNORE_PATHS = [
   '/System/Library/Caches',
   '/private/var',
   '/private/tmp',
+  '~/.Trash',
+  '~/Library/Developer/Xcode/DerivedData',
+  '~/.npm',
+  '~/.pnpm-store',
+  '~/.cargo/registry/cache',
 ];
 
 const flushEffects = async () => {
@@ -71,6 +76,11 @@ describe('useIgnorePaths', () => {
     expect(result.current.defaultIgnorePaths).toContain('~/Library/Metadata');
     expect(result.current.defaultIgnorePaths).toContain('/private/var');
     expect(result.current.defaultIgnorePaths).toContain('/private/tmp');
+    expect(result.current.defaultIgnorePaths).toContain('~/.Trash');
+    expect(result.current.defaultIgnorePaths).toContain('~/Library/Developer/Xcode/DerivedData');
+    expect(result.current.defaultIgnorePaths).toContain('~/.npm');
+    expect(result.current.defaultIgnorePaths).toContain('~/.pnpm-store');
+    expect(result.current.defaultIgnorePaths).toContain('~/.cargo/registry/cache');
   });
 
   it('keeps an empty stored array without writing defaults', async () => {

@@ -123,12 +123,48 @@ impl std::fmt::Debug for SearchCache {
 }
 
 impl SearchCache {
+    pub fn path(&self) -> &Path {
+        self.file_nodes.path()
+    }
+
     pub fn ignore_paths(&self) -> Box<[PathBuf]> {
         self.file_nodes.ignore_paths().clone().into_boxed_slice()
     }
 
     pub fn include_paths(&self) -> Box<[PathBuf]> {
         self.file_nodes.include_paths().clone().into_boxed_slice()
+    }
+
+    /// Build a `SearchCache` by consuming `PersistentStorage` in-place without duplicating slabs.
+    pub fn from_persistent_storage(
+        storage: PersistentStorage,
+        cancel: &'static AtomicBool,
+    ) -> Self {
+        let PersistentStorage {
+            version: _,
+            path,
+            ignore_paths,
+            include_paths,
+            slab_root,
+            slab,
+            name_index,
+            last_event_id,
+            rescan_count,
+        } = storage;
+        // name pool construction speed is fast enough that caching it doesn't worth it.
+        let name_index = NameIndex::construct_name_pool(name_index);
+        let slab = FileNodes::new(path, ignore_paths, include_paths, slab, slab_root);
+        Self::new(slab, last_event_id, rescan_count, name_index, cancel)
+    }
+
+    /// Decode a persistent snapshot exactly once, accepting whatever watch root and ignore/include
+    /// rules are stored in the file (intended for read-only consumers such as `velo-mcp`).
+    pub fn try_read_persistent_cache_any(
+        cache_path: &Path,
+        cancel: &'static AtomicBool,
+    ) -> Result<Self> {
+        let storage = read_cache_from_file(cache_path)?;
+        Ok(Self::from_persistent_storage(storage, cancel))
     }
 
     /// The `path` is the root path of the constructed cache and fsevent watch path.
@@ -176,24 +212,35 @@ impl SearchCache {
                     })
                     .map(|()| x)
             })
-            .map(
-                |PersistentStorage {
-                     version: _,
-                     path,
-                     ignore_paths,
-                     include_paths,
-                     slab_root,
-                     slab,
-                     name_index,
-                     last_event_id,
-                     rescan_count,
-                 }| {
-                    // name pool construction speed is fast enough that caching it doesn't worth it.
-                    let name_index = NameIndex::construct_name_pool(name_index);
-                    let slab = FileNodes::new(path, ignore_paths, include_paths, slab, slab_root);
-                    Self::new(slab, last_event_id, rescan_count, name_index, cancel)
-                },
-            )
+            .map(|storage| Self::from_persistent_storage(storage, cancel))
+    }
+
+    /// Return file nodes whose already-cached metadata has `mtime >= cutoff_mtime`
+    /// without touching the filesystem or allocating buffers for `State::None` nodes.
+    pub fn cached_recent_files(&self, cutoff_mtime: u32) -> Vec<SearchResultNode> {
+        let mut results = Vec::new();
+        for (index, node) in self.file_nodes.iter() {
+            let Some(meta) = node.metadata.as_ref() else {
+                continue;
+            };
+            if meta.r#type() != fswalk::NodeFileType::File {
+                continue;
+            }
+            let Some(mtime) = meta.mtime() else {
+                continue;
+            };
+            if mtime.get() < cutoff_mtime {
+                continue;
+            }
+            let Some(path) = self.node_path(index) else {
+                continue;
+            };
+            results.push(SearchResultNode {
+                path,
+                metadata: node.metadata,
+            });
+        }
+        results
     }
 
     /// Get the total number of files and directories in the cache.
@@ -376,6 +423,7 @@ impl SearchCache {
             None,
             options,
             cancellation_token,
+            false,
             require_folder_expr,
         )
     }
@@ -387,7 +435,7 @@ impl SearchCache {
         options: SearchOptions,
         cancellation_token: CancellationToken,
     ) -> Result<SearchOutcome> {
-        self.search_with_expr_transform(line, base, options, cancellation_token, |expr| expr)
+        self.search_with_expr_transform(line, base, options, cancellation_token, true, |expr| expr)
     }
 
     fn search_with_expr_transform(
@@ -396,6 +444,7 @@ impl SearchCache {
         base: Option<&Vec<SlabIndex>>,
         options: SearchOptions,
         cancellation_token: CancellationToken,
+        allow_fuzzy_fallback: bool,
         transform: impl Fn(Expr) -> Expr + Copy,
     ) -> Result<SearchOutcome> {
         let primary = self.search_with_query_line_transform_base(
@@ -403,6 +452,7 @@ impl SearchCache {
             base,
             options,
             cancellation_token,
+            allow_fuzzy_fallback,
             transform,
         )?;
         // Cancellation must short-circuit and propagate as `nodes: None`.
@@ -422,6 +472,7 @@ impl SearchCache {
             base,
             options,
             cancellation_token,
+            allow_fuzzy_fallback,
             transform,
         )?;
         Ok(primary.merge(secondary))
@@ -495,6 +546,7 @@ impl SearchCache {
         base: Option<&Vec<SlabIndex>>,
         options: SearchOptions,
         cancellation_token: CancellationToken,
+        allow_fuzzy_fallback: bool,
         transform: impl Fn(Expr) -> Expr,
     ) -> Result<SearchOutcome> {
         let parsed = parse_query(line).map_err(|err| anyhow!("Failed to parse query: {err}"))?;
@@ -504,9 +556,26 @@ impl SearchCache {
         unquoted.expr = transform(unquoted.expr);
         let optimized = optimize_query(unquoted);
         let search_time = Instant::now();
-        let result = self.evaluate_expr(&optimized.expr, base, options, cancellation_token);
+        let mut result = self.evaluate_expr(&optimized.expr, base, options, cancellation_token)?;
+        if allow_fuzzy_fallback
+            && let Some(ref mut found) = result
+            && found.is_empty()
+            && !base.is_some_and(Vec::is_empty)
+            && options.case_insensitive
+            && !line.trim().contains('"')
+            && let Expr::Term(Term::Word(word)) = &optimized.expr
+            && word.len() >= 3
+            && word.bytes().all(|b| b.is_ascii_alphanumeric())
+            && !word.contains(['*', '?', '/'])
+        {
+            let Some(fuzzy_nodes) = self.evaluate_fuzzy_fallback(word, base, cancellation_token)?
+            else {
+                return Ok(SearchOutcome::cancelled());
+            };
+            *found = fuzzy_nodes;
+        }
         info!("Search time: {:?}", search_time.elapsed());
-        result.map(|nodes| SearchOutcome::new(nodes, highlights))
+        Ok(SearchOutcome::new(result, highlights))
     }
 
     // Why this exists:
@@ -2055,6 +2124,7 @@ mod tests {
             Some("report.md"),
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         );
@@ -2066,6 +2136,7 @@ mod tests {
             Some("report.md"),
             SearchOptions {
                 case_insensitive: true,
+                ..Default::default()
             },
             CancellationToken::noop(),
         );
@@ -2888,6 +2959,7 @@ mod tests {
             "bar !foo",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             token,
         );
@@ -2905,6 +2977,7 @@ mod tests {
         let mut cache = SearchCache::walk_fs(dir);
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let indices =
             guard_indices(cache.search_with_options("alpha.txt", opts, CancellationToken::noop()));
@@ -2915,6 +2988,7 @@ mod tests {
 
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let miss =
             guard_indices(cache.search_with_options("gamma.txt", opts, CancellationToken::noop()));
@@ -2934,6 +3008,7 @@ mod tests {
 
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let indices =
             guard_indices(cache.search_with_options("alpha*.md", opts, CancellationToken::noop()));
@@ -2943,6 +3018,7 @@ mod tests {
 
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let indices =
             guard_indices(cache.search_with_options("alpha*.md", opts, CancellationToken::noop()));
@@ -2963,6 +3039,7 @@ mod tests {
         let mut cache = SearchCache::walk_fs(dir);
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let indices = guard_indices(cache.search_with_options(
             "content:memchr",
@@ -2975,6 +3052,7 @@ mod tests {
 
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let insensitive = guard_indices(cache.search_with_options(
             "content:MEMCHR",
@@ -2999,6 +3077,7 @@ mod tests {
         let mut cache = SearchCache::walk_fs(dir);
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let indices = guard_indices(cache.search_with_options(
             "content:XYZ",
@@ -3024,6 +3103,7 @@ mod tests {
             "content:a",
             SearchOptions {
                 case_insensitive: true,
+                ..Default::default()
             },
             CancellationToken::noop(),
         ));
@@ -3033,6 +3113,7 @@ mod tests {
             "content:a",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         ));
@@ -3043,6 +3124,7 @@ mod tests {
             "content:A",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         ));
@@ -3053,6 +3135,7 @@ mod tests {
             "content:z",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         ));
@@ -3077,6 +3160,7 @@ mod tests {
             "content:XYZ",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         ));
@@ -3107,6 +3191,7 @@ mod tests {
             &query,
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         ));
@@ -3144,6 +3229,7 @@ mod tests {
             "file_a",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             token,
         );
@@ -3231,6 +3317,7 @@ mod tests {
                 "B\u{00FC}ro",
                 SearchOptions {
                     case_insensitive: false,
+                    ..Default::default()
                 },
                 CancellationToken::noop(),
             )
@@ -4443,5 +4530,103 @@ mod tests {
         });
         let out = scan_paths(events);
         assert_eq!(out, vec![PathBuf::from("/long")]);
+    }
+
+    #[test]
+    fn test_fuzzy_fallback_scoped_to_plain_top_level_word() {
+        let temp_dir = TempDir::new("test_fuzzy_fallback_scope").unwrap();
+        let root = temp_dir.path();
+        fs::create_dir(root.join("package_notes")).unwrap();
+        fs::File::create(root.join("package.json")).unwrap();
+        fs::File::create(root.join("README.md")).unwrap();
+
+        let mut cache = SearchCache::walk_fs(root);
+        let ci_opts = SearchOptions {
+            case_insensitive: true,
+            ..SearchOptions::default()
+        };
+
+        let search_names = |cache: &mut SearchCache, query: SearchQuery| -> Vec<String> {
+            let outcome = cache
+                .search_query_with_options(query, ci_opts, CancellationToken::noop())
+                .expect("search should succeed");
+            let indices = outcome.nodes.expect("noop token should not cancel");
+            let mut names: Vec<String> = cache
+                .expand_file_nodes(&indices)
+                .into_iter()
+                .filter_map(|node| {
+                    node.path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .collect();
+            names.sort();
+            names
+        };
+
+        // 1. Standalone misspelled/abbreviated word triggers fuzzy fallback and hits package.json
+        let fuzzy = search_names(
+            &mut cache,
+            SearchQuery {
+                directory_query: None,
+                query: Some("pckj".to_string()),
+            },
+        );
+        assert!(
+            fuzzy.iter().any(|n| n == "package.json"),
+            "expected pckj to fuzzy-match package.json, got {fuzzy:?}"
+        );
+
+        // 2. Negated term !pckj must NOT trigger fuzzy fallback or exclude package.json
+        let negated = search_names(
+            &mut cache,
+            SearchQuery {
+                directory_query: None,
+                query: Some("!pckj".to_string()),
+            },
+        );
+        assert!(
+            negated.iter().any(|n| n == "package.json"),
+            "expected !pckj NOT to exclude package.json, got {negated:?}"
+        );
+
+        // 3. Quoted exact term "pckj" must NOT trigger fuzzy fallback
+        let quoted = search_names(
+            &mut cache,
+            SearchQuery {
+                directory_query: None,
+                query: Some(r#""pckj""#.to_string()),
+            },
+        );
+        assert!(
+            quoted.is_empty(),
+            "expected quoted \"pckj\" to return empty, got {quoted:?}"
+        );
+
+        // 4. Filter query folder:pckj must NOT trigger fuzzy fallback
+        let folder_filter = search_names(
+            &mut cache,
+            SearchQuery {
+                directory_query: None,
+                query: Some("folder:pckj".to_string()),
+            },
+        );
+        assert!(
+            folder_filter.is_empty(),
+            "expected folder:pckj to return empty, got {folder_filter:?}"
+        );
+
+        // 5. directory_query = "pckj" must NOT trigger fuzzy fallback
+        let dir_scope = search_names(
+            &mut cache,
+            SearchQuery {
+                directory_query: Some("pckj".to_string()),
+                query: None,
+            },
+        );
+        assert!(
+            dir_scope.is_empty(),
+            "expected directory_query=\"pckj\" to return empty, got {dir_scope:?}"
+        );
     }
 }

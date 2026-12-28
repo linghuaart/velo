@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Cardinal",
-  "version": "0.1.23",
-  "identifier": "com.cardinal.one",
+  "productName": "Velo",
+  "version": "1.2.0",
+  "identifier": "com.velo.search",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -10,11 +10,21 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Cardinal",
-        "width": 1200,
-        "height": 800
+        "title": "Velo",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 680,
+        "minHeight": 460,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["underWindowBackground"],
+          "state": "followsWindowActiveState"
+        }
       }
     ],
     "security": {
@@ -23,11 +33,18 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "Utilities",
     "macOS": {
       "signingIdentity": "-",
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "12.0",
+      "dmg": {
+        "background": "assets/dmg-background.png",
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 185, "y": 200 },
+        "applicationFolderPosition": { "x": 475, "y": 200 }
+      }
     },
     "icon": [
       "icons/32x32.png",
@@ -36,5 +53,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI4QUZGOUZBNTM0QzZDM0EKUldRNmJFeFQrdm12dUhpZ1J1Q1lxU0ttamx4Zy82UHZ1b2UrMWFaOTc1WWUzZEpWcnNlYW1BVTcK",
+      "endpoints": [
+        "https://github.com/linghuaart/velo/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

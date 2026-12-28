@@ -157,9 +157,19 @@ const StatusBar = ({
             title={rescanTooltip}
             aria-label={t('statusBar.aria.rescan')}
           >
-            <span className="status-rescan-icon" aria-hidden="true">
-              ↻
-            </span>
+            <svg
+              className="status-icon-svg status-rescan-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
             <span className="sr-only">{t('statusBar.aria.rescan')}</span>
           </button>
           <button

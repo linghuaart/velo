@@ -21,6 +21,7 @@ type WatchConfigChangePayload = {
 type UseAppPreferencesOptions = {
   fullDiskAccessStatus: FullDiskAccessStatus;
   isCheckingFullDiskAccess: boolean;
+  allowPersonalModeWithoutFda?: boolean;
   refreshSearchResults: () => void;
   i18n: Pick<I18nInstance, 'changeLanguage'>;
 };
@@ -44,6 +45,13 @@ type UseAppPreferencesResult = {
 const areStringArraysEqual = (left: string[], right: string[]): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
+const isPersonalScopedWatchRoot = (raw: string | undefined): boolean => {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return false;
+  if (trimmed === '~' || trimmed.startsWith('~/')) return true;
+  return /^\/Users\/[^/]+(?:\/.*)?$/.test(trimmed);
+};
+
 /**
  * Manages app preferences including watch config, tray, theme, language, and overlay state.
  * Provides actions for updating watch settings and resetting preferences to defaults.
@@ -51,6 +59,7 @@ const areStringArraysEqual = (left: string[], right: string[]): boolean =>
 export function useAppPreferences({
   fullDiskAccessStatus,
   isCheckingFullDiskAccess,
+  allowPersonalModeWithoutFda = false,
   refreshSearchResults,
   i18n,
 }: UseAppPreferencesOptions): UseAppPreferencesResult {
@@ -58,6 +67,7 @@ export function useAppPreferences({
   const { ignorePaths, setIgnorePaths, defaultIgnorePaths } = useIgnorePaths();
   const { includePaths, setIncludePaths, defaultIncludePaths } = useIncludePaths();
   const logicStartedRef = useRef(false);
+  const startedModeRef = useRef<'none' | 'personal' | 'full'>('none');
   const [isPreferencesOpen, setIsPreferencesOpen] = useState(false);
   const [trayIconEnabled, setTrayIconEnabled] = useState<boolean>(() => getStoredTrayIconEnabled());
   const [preferencesResetToken, setPreferencesResetToken] = useState(0);
@@ -81,19 +91,50 @@ export function useAppPreferences({
     if (isCheckingFullDiskAccess) {
       return;
     }
-    if (fullDiskAccessStatus !== 'granted') {
-      return;
-    }
-    if (!watchRoot) {
-      return;
-    }
-    if (logicStartedRef.current) {
+
+    if (fullDiskAccessStatus === 'granted') {
+      if (!watchRoot) {
+        return;
+      }
+      if (startedModeRef.current === 'none') {
+        startedModeRef.current = 'full';
+        logicStartedRef.current = true;
+        void invoke('start_logic', { watchRoot, ignorePaths, includePaths });
+      } else if (startedModeRef.current === 'personal') {
+        // User previously started in personal (~) mode and now granted Full Disk Access:
+        // upgrade the live index to their configured full watchRoot automatically.
+        startedModeRef.current = 'full';
+        void Promise.resolve(setWatchConfig({ watchRoot, ignorePaths, includePaths })).finally(
+          () => {
+            refreshSearchResults();
+          },
+        );
+      }
       return;
     }
 
-    logicStartedRef.current = true;
-    void invoke('start_logic', { watchRoot, ignorePaths, includePaths });
-  }, [fullDiskAccessStatus, ignorePaths, includePaths, isCheckingFullDiskAccess, watchRoot]);
+    if (fullDiskAccessStatus === 'denied' && allowPersonalModeWithoutFda) {
+      if (startedModeRef.current === 'none') {
+        startedModeRef.current = 'personal';
+        logicStartedRef.current = true;
+        const trimmedRoot = watchRoot?.trim() ?? '';
+        const personalWatchRoot = isPersonalScopedWatchRoot(trimmedRoot) ? trimmedRoot : '~';
+        void invoke('start_logic', {
+          watchRoot: personalWatchRoot,
+          ignorePaths,
+          includePaths,
+        });
+      }
+    }
+  }, [
+    allowPersonalModeWithoutFda,
+    fullDiskAccessStatus,
+    ignorePaths,
+    includePaths,
+    isCheckingFullDiskAccess,
+    refreshSearchResults,
+    watchRoot,
+  ]);
 
   const applyWatchConfig = useCallback(
     (nextWatchRoot: string, nextIgnorePaths: string[], nextIncludePaths: string[]) => {
@@ -110,8 +151,13 @@ export function useAppPreferences({
       setIgnorePaths(nextIgnorePaths);
       setIncludePaths(nextIncludePaths);
       if (logicStartedRef.current && nextWatchRoot) {
+        const trimmedRoot = nextWatchRoot.trim();
+        const effectiveRoot =
+          fullDiskAccessStatus === 'denied' && !isPersonalScopedWatchRoot(trimmedRoot)
+            ? '~'
+            : nextWatchRoot;
         void setWatchConfig({
-          watchRoot: nextWatchRoot,
+          watchRoot: effectiveRoot,
           ignorePaths: nextIgnorePaths,
           includePaths: nextIncludePaths,
         });
@@ -119,6 +165,7 @@ export function useAppPreferences({
       refreshSearchResults();
     },
     [
+      fullDiskAccessStatus,
       ignorePaths,
       includePaths,
       refreshSearchResults,

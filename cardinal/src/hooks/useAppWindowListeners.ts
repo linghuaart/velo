@@ -19,6 +19,7 @@ type UseAppWindowListenersOptions = {
   activeTab: StatusTabKey;
   searchInputRef: RefObject<HTMLInputElement>;
   focusAndSelectSearchInput: () => void;
+  onQuickLaunch?: () => void;
   handleStatusUpdate: (scannedFiles: number, processedEvents: number, rescanErrors: number) => void;
   setLifecycleState: (status: AppLifecycleStatus) => void;
   submitFilesQuery: (query: string, options?: QueueSearchOptions) => void;
@@ -37,6 +38,7 @@ export function useAppWindowListeners({
   activeTab,
   searchInputRef,
   focusAndSelectSearchInput,
+  onQuickLaunch,
   handleStatusUpdate,
   setLifecycleState,
   submitFilesQuery,
@@ -63,12 +65,17 @@ export function useAppWindowListeners({
     return unlistenLifecycle;
   }, [setLifecycleState]);
 
+  const handleQuickLaunchEvent = useStableEvent(() => {
+    onQuickLaunch?.();
+    focusAndSelectSearchInput();
+  });
+
   useEffect(() => {
     const unlistenQuickLaunch = subscribeQuickLaunch(() => {
-      focusAndSelectSearchInput();
+      handleQuickLaunchEvent();
     });
     return unlistenQuickLaunch;
-  }, [focusAndSelectSearchInput]);
+  }, [handleQuickLaunchEvent]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-memchr = "2"
+memchr = "2.7"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 parking_lot = "0.12"

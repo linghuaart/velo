@@ -243,7 +243,7 @@ export const VirtualList = forwardRef<VirtualListHandle, VirtualListProps>(funct
     });
   }, [start, end, scrollTop, rowHeight, renderRow, getItemByRowIndex]);
   const frozenViewport = useFrozenViewport({
-    dataVersion: dataResultsVersion,
+    dataVersion: displayedResultsVersion,
     scrollTop,
     renderedItems,
     viewportReady,

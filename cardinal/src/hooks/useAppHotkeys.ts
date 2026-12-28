@@ -24,6 +24,7 @@ type UseAppHotkeysOptions = {
   clearSelection: () => void;
   navigateSelection: (delta: 1 | -1, options?: MoveSelectionOptions) => void;
   triggerQuickLook: () => void;
+  onOpenPath?: (path: string) => void;
 };
 
 const QUICK_LOOK_KEYCODE_DOWN = 125;
@@ -46,6 +47,7 @@ export function useAppHotkeys({
   clearSelection,
   navigateSelection,
   triggerQuickLook,
+  onOpenPath,
 }: UseAppHotkeysOptions): void {
   const keyboardStateRef = useRef<{ activeTab: StatusTabKey; activeRowIndex: number | null }>({
     activeTab,
@@ -85,7 +87,8 @@ export function useAppHotkeys({
 
     if (key === 'o' && selectedPaths.length > 0) {
       event.preventDefault();
-      selectedPaths.forEach((path) => openResultPath(path));
+      const openFn = onOpenPath ?? openResultPath;
+      selectedPaths.forEach((path) => openFn(path));
       return true;
     }
 

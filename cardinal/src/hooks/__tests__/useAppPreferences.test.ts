@@ -409,4 +409,93 @@ describe('useAppPreferences', () => {
     expect(changeLanguage).toHaveBeenCalledWith('fr-FR');
     expect(result.current.preferencesResetToken).toBe(initialToken + 1);
   });
+
+  it('starts in personal (~) mode when FDA is denied and skipped, then upgrades on grant', async () => {
+    const { rerender } = renderHook((props) => useAppPreferences(props), {
+      initialProps: {
+        fullDiskAccessStatus: 'denied' as 'denied' | 'granted',
+        isCheckingFullDiskAccess: false,
+        allowPersonalModeWithoutFda: true,
+        refreshSearchResults,
+        i18n: { changeLanguage },
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith('start_logic', {
+        watchRoot: '~',
+        ignorePaths: ['/Volumes'],
+        includePaths: [],
+      });
+    });
+    expect(setWatchRoot).not.toHaveBeenCalled();
+
+    rerender({
+      fullDiskAccessStatus: 'granted',
+      isCheckingFullDiskAccess: false,
+      allowPersonalModeWithoutFda: false,
+      refreshSearchResults,
+      i18n: { changeLanguage },
+    });
+
+    await waitFor(() => {
+      expect(mockedSetWatchConfig).toHaveBeenCalledWith({
+        watchRoot: '/workspace',
+        ignorePaths: ['/Volumes'],
+        includePaths: [],
+      });
+    });
+    await waitFor(() => {
+      expect(refreshSearchResults).toHaveBeenCalledTimes(1);
+    });
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps personal watchRoot scoped to ~ when editing ignorePaths before FDA is granted', async () => {
+    const { result } = renderHook(() =>
+      useAppPreferences({
+        fullDiskAccessStatus: 'denied',
+        isCheckingFullDiskAccess: false,
+        allowPersonalModeWithoutFda: true,
+        refreshSearchResults,
+        i18n: { changeLanguage },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith('start_logic', {
+        watchRoot: '~',
+        ignorePaths: ['/Volumes'],
+        includePaths: [],
+      });
+    });
+
+    act(() => {
+      result.current.handleWatchConfigChange({
+        watchRoot: '/workspace',
+        ignorePaths: ['/Volumes', '~/Library/Caches'],
+        includePaths: [],
+      });
+    });
+
+    expect(mockedSetWatchConfig).toHaveBeenCalledWith({
+      watchRoot: '~',
+      ignorePaths: ['/Volumes', '~/Library/Caches'],
+      includePaths: [],
+    });
+
+    act(() => {
+      result.current.handleWatchConfigChange({
+        watchRoot: '/Users/jason/Desktop',
+        ignorePaths: ['/Volumes', '~/Library/Caches'],
+        includePaths: [],
+      });
+    });
+
+    expect(mockedSetWatchConfig).toHaveBeenLastCalledWith({
+      watchRoot: '/Users/jason/Desktop',
+      ignorePaths: ['/Volumes', '~/Library/Caches'],
+      includePaths: [],
+    });
+  });
 });

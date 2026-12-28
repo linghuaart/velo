@@ -1,7 +1,7 @@
 {
   "search": {
     "placeholder": {
-      "files": "搜索文件和文件夹…",
+      "files": "搜索文件、路径或拼音（如 ht / *.pdf / size:>100MB）…",
       "events": "按路径或名称筛选事件…",
       "directory": "限定文件夹范围…"
     },
@@ -46,6 +46,8 @@
     "openItem": "打开",
     "quickLook": "快速查看",
     "revealInFinder": "在 Finder 中显示",
+    "openInTerminal": "在终端中打开所在目录",
+    "moveToTrash": "移至废纸篓",
     "copyFile": "复制文件",
     "copyFiles": "复制文件",
     "copyFilename": "复制文件名",
@@ -71,7 +73,7 @@
       "settings": "打开偏好设置"
     },
     "rescan": {
-      "disabledHint": "Cardinal 准备就绪后即可重新扫描。",
+      "disabledHint": "Velo 准备就绪后即可重新扫描。",
       "enabledHint": "触发一次完整的文件系统重新扫描。",
       "errorCountSuffix": " 已出现{{formatted}}次文件系统错误，建议重新扫描。"
     },
@@ -85,11 +87,11 @@
   "app": {
     "fullDiskAccess": {
       "title": "需要完全磁盘访问权限",
-      "description": "Cardinal 需要 macOS 的完全磁盘访问权限才能索引并监控系统中的文件。请在系统设置中为 Cardinal 启用完全磁盘访问。",
+      "description": "Velo 需要 macOS 的完全磁盘访问权限才能索引并监控系统中的文件。请在系统设置中为 Velo 启用完全磁盘访问。",
       "steps": {
         "one": "打开 系统设置 > 隐私与安全性 > 完全磁盘访问。",
-        "two": "点击锁形图标以允许更改，并启用 Cardinal。",
-        "three": "按提示允许 macOS 重新启动 Cardinal。"
+        "two": "点击锁形图标以允许更改，并启用 Velo。",
+        "three": "按提示允许 macOS 重新启动 Velo。"
       },
       "status": {
         "checking": "正在检查权限状态…",
@@ -121,7 +123,7 @@
   },
   "preferences": {
     "title": "偏好设置",
-    "heading": "自定义 Cardinal",
+    "heading": "自定义 Velo",
     "subtitle": "随心调整外观和语言。",
     "appearance": "外观",
     "themeHint": "选择浅色、深色或跟随系统。",
@@ -151,8 +153,8 @@
     }
   },
   "tray": {
-    "open": "打开 Cardinal",
-    "quit": "退出 Cardinal"
+    "open": "打开 Velo",
+    "quit": "退出 Velo"
   },
   "watchRoot": {
     "label": "监控根路径",
@@ -162,7 +164,7 @@
       "absolute": "请输入以“/”或“~”开头的绝对路径。"
     },
     "title": "选择监控根路径",
-    "description": "Cardinal 将只索引并监控该目录下的文件。你之后可以在偏好设置中更改。",
+    "description": "Velo 将只索引并监控该目录下的文件。你之后可以在偏好设置中更改。",
     "action": "开始初始化"
   },
   "ignorePaths": {
@@ -177,6 +179,286 @@
     "help": "每行一个路径；即使父级目录被忽略，这些路径仍会被索引。",
     "errors": {
       "absolute": "每个路径需以“/”或“~”开头。"
+    }
+  },
+  "velo": {
+    "filters": {
+      "all": "全部",
+      "images": "图片",
+      "documents": "文档",
+      "videos": "视频",
+      "audio": "音频",
+      "archives": "压缩包",
+      "code": "代码",
+      "folders": "文件夹",
+      "clear": "清除筛选"
+    },
+    "mode": {
+      "label": "窗口模式",
+      "compact": "精简模式",
+      "workbench": "工作台模式",
+      "toggle": "切换精简/工作台模式"
+    },
+    "view": {
+      "label": "视图",
+      "list": "列表视图",
+      "grid": "网格视图",
+      "toggle": "切换列表/网格视图"
+    },
+    "preview": {
+      "title": "预览检查器",
+      "empty": "选择一个文件以查看预览与详情",
+      "loading": "正在加载预览…",
+      "unavailable": "无法预览此文件",
+      "toggle": "显示/隐藏预览面板",
+      "metadata": {
+        "type": "类型",
+        "size": "大小",
+        "path": "路径",
+        "modified": "修改时间",
+        "created": "创建时间",
+        "dimensions": "尺寸"
+      }
+    },
+    "commandPalette": {
+      "placeholder": "输入命令或搜索操作…",
+      "empty": "没有匹配的命令",
+      "title": "命令面板",
+      "groups": {
+        "navigation": "导航",
+        "view": "视图",
+        "actions": "操作",
+        "presets": "智能预设"
+      }
+    },
+    "preferences": {
+      "subtitle": "外观、搜索体验、索引范围与快捷键设置。",
+      "sections": {
+        "general": "通用与外观",
+        "search": "搜索与交互",
+        "indexing": "索引与路径",
+        "shortcuts": "快捷键与语法",
+        "about": "关于与支持"
+      },
+      "status": {
+        "version": "Velo 1.2.0",
+        "indexedCount": "已索引 {{formatted}} 项",
+        "indexedUnknown": "本地高速索引",
+        "rescan": "立即重扫",
+        "rescanning": "正在扫描…",
+        "unsaved": "索引路径变更需点击「保存」生效"
+      },
+      "general": {
+        "appearanceTitle": "外观主题",
+        "appearanceHint": "选择浅色、深色或跟随系统。",
+        "languageTitle": "界面语言",
+        "languageHint": "立即切换应用显示语言。",
+        "layoutModeTitle": "默认窗口形态",
+        "layoutModeHint": "选择完整工作台或轻盈紧凑悬浮窗。",
+        "layoutWorkbench": "工作台",
+        "layoutCompact": "紧凑悬浮",
+        "viewModeTitle": "默认结果视图",
+        "viewModeHint": "在列表明细与缩略图网格间切换。",
+        "viewList": "列表",
+        "viewGrid": "网格",
+        "trayIconHint": "启用后隐藏程序坞图标，常驻右上角菜单栏。",
+        "preferredEditorTitle": "默认外部编辑器",
+        "preferredEditorHint": "点击外部打开或触发对应动作时使用的应用。",
+        "editorSystemDefault": "系统默认应用"
+      },
+      "search": {
+        "smartRankingTitle": "智能相关度排序",
+        "smartRankingHint": "优先展示精准匹配、近期修改及高频打开的常用文件，无需手动切换排序。",
+        "quickHomeTitle": "空搜索框快捷首页",
+        "quickHomeHint": "唤出 Velo 未输入关键词时展示最近打开、常用目录与智能预设，告别杂乱系统目录。",
+        "pinyinTitle": "中文拼音与首字母搜索",
+        "pinyinHint": "输 ht / hetong 直接命中中文文件名，纯英文环境可关闭以减少模糊结果。",
+        "hideOnOpenTitle": "打开文件后自动隐藏窗口",
+        "hideOnOpenHint": "双击或按回车打开目标后自动收起 Velo，保持桌面专注。",
+        "clearOnQuickLaunchTitle": "快捷唤出时清空上次搜索",
+        "clearOnQuickLaunchHint": "每次通过全局快捷键唤出时从空白搜索框开始。",
+        "sortingLimitHint": "结果超过此数量时禁用实时排序，以保持超大结果集滚动流畅。"
+      },
+      "cache": {
+        "title": "索引缓存管理",
+        "subtitle": "查看本地数据库体积与更新时间，按需热重扫或彻底重建。",
+        "dbBadge": "velo.db",
+        "sizeLabel": "数据库大小",
+        "notPersisted": "尚未落盘",
+        "lastUpdatedLabel": "最近更新",
+        "indexedLabel": "已索引条目",
+        "unknown": "—",
+        "refresh": "刷新缓存信息",
+        "warmRescan": "快速校准（热重扫）",
+        "warmRescanning": "正在校准…",
+        "coldRebuild": "清空缓存并彻底重建",
+        "coldRebuilding": "正在重建…",
+        "confirmPrompt": "确认清空 velo.db 并冷重扫？",
+        "confirmAction": "确认重建",
+        "cancelAction": "取消",
+        "rebuildError": "重建缓存失败，请稍后重试。"
+      },
+      "updater": {
+        "title": "软件更新",
+        "currentVersion": "当前版本 {{version}}",
+        "availableBadge": "有新版本可用",
+        "check": "检查更新",
+        "checking": "正在检查更新…",
+        "install": "立即下载并重启更新",
+        "downloading": "正在下载更新… {{percent}}%",
+        "ready": "下载完成，正在重启…",
+        "statusIdle": "自动检测已开启，启动后将静默检查新版本",
+        "statusChecking": "正在连接更新源检查最新版本…",
+        "statusUpToDate": "当前已是最新版本",
+        "statusAvailable": "发现新版本 v{{version}}",
+        "statusDownloading": "正在下载 v{{version}}… {{percent}}%",
+        "statusReady": "新版本已就绪，即将重启完成安装",
+        "statusError": "检查或下载更新失败",
+        "notesLabel": "更新说明",
+        "unavailable": "当前环境暂不支持自动更新"
+      },
+      "mcp": {
+        "title": "AI Coding 本地检索外挂（MCP）",
+        "badge": "velo-mcp",
+        "description": "配置后，Claude Code / Cursor / T3 Code 可通过 velo-mcp 在 1ms 内检索全盘文件。",
+        "shortcutLabel": "复制 @文件路径 给 AI",
+        "copyConfig": "复制 MCP 配置",
+        "copied": "已复制 MCP 配置 JSON",
+        "copyFailed": "复制失败，请检查剪贴板权限"
+      },
+      "about": {
+        "title": "关于与支持",
+        "version": "Velo 1.2.0",
+        "tagline": "专为 macOS 打造的极速全盘搜索工作台",
+        "pills": {
+          "localOnly": "100% 本地运行",
+          "zeroTelemetry": "零联网收集",
+          "mitOpenSource": "MIT 开源免费"
+        },
+        "author": {
+          "title": "作者与开源",
+          "name": "Jason (linghuaart)",
+          "role": "独立开发者 · Velo 作者",
+          "note": "因为想要一款足够快、足够好看、零门槛且真正尊重隐私的 macOS 搜索工具而打造。如果你也觉得 Velo 帮你省下了每天找文件的时间，欢迎分享或请我喝杯咖啡。",
+          "x": "@waterxig",
+          "github": "GitHub",
+          "upstream": "cardisoft/cardinal (MIT)"
+        },
+        "donate": {
+          "title": "支持与联系作者",
+          "caption": "请作者喝杯咖啡，或扫码交流建议与反馈",
+          "alipayTitle": "支付宝打赏",
+          "alipayHint": "支付宝扫一扫，请作者喝杯咖啡",
+          "whatsappTitle": "WhatsApp 联系作者",
+          "whatsappHint": "WhatsApp 扫码反馈建议与交流",
+          "qrPending": "二维码加载失败",
+          "zoomHint": "点击放大二维码",
+          "closeZoom": "关闭放大预览",
+          "disclaimer": "完全自愿 · 所有功能永久免费无付费墙"
+        }
+      },
+      "indexing": {
+        "chooseFolder": "选择文件夹…",
+        "addFolder": "添加文件夹…",
+        "quickRootsLabel": "快捷根路径",
+        "rootAllDisk": "全盘 (/)",
+        "rootHome": "主目录 (~)",
+        "ignorePresetsLabel": "常见高噪目录（点击一键加入 / 移出）",
+        "includeHint": "即使父目录被忽略，仍强制索引这些目录。",
+        "pickerFailed": "无法打开文件夹选择器，请直接输入绝对路径。"
+      },
+      "shortcuts": {
+        "quickLaunchTitle": "全局唤出快捷键",
+        "quickLaunchHint": "在任意应用中按下组合键即可唤出或收起 Velo。",
+        "record": "录制快捷键",
+        "recording": "请按下组合键… (Esc 取消)",
+        "restoreDefault": "恢复默认",
+        "savedSuccess": "全局快捷键已更新",
+        "recordNeedModifier": "请至少包含一个修饰键（⌘、⌥ 或 ⌃）",
+        "recordFailed": "快捷键注册失败，可能与其他应用冲突。",
+        "unavailable": "当前环境不支持修改全局快捷键。",
+        "cheatSheetTitle": "高频快捷键速查",
+        "syntaxTitle": "搜索语法速查（点击即试）",
+        "syntaxHint": "点击任意示例将关闭设置并立即填入搜索框体验。",
+        "items": {
+          "commandPalette": "快捷指令",
+          "preview": "预览面板",
+          "toggleLayout": "紧凑 / 工作台",
+          "quickLook": "Quick Look 预览",
+          "revealFinder": "Finder 中显示",
+          "openItem": "打开选中项",
+          "copyFile": "复制文件",
+          "copyPath": "复制完整路径",
+          "focusSearch": "聚焦搜索框"
+        },
+        "syntax": {
+          "pdfLarge": "大体积 PDF",
+          "modifiedToday": "今日修改",
+          "inDesktop": "限定桌面目录",
+          "tagWork": "Work 标签",
+          "contentTodo": "内容含 TODO",
+          "pinyinSample": "拼音首字母示例"
+        }
+      }
+    },
+    "onboarding": {
+      "title": "开启完全磁盘访问权限",
+      "subtitle": "授予权限后即可毫秒级检索全盘文件，也可先体验免授权个人模式。",
+      "recommendedBadge": "推荐 · 拖拽即授权",
+      "dragLabel": "将 Velo 拖入系统设置列表",
+      "dragHint": "拖动左侧图标直接松手到「完全磁盘访问权限」列表中",
+      "steps": {
+        "one": "点击下方按钮打开「完全磁盘访问权限」设置页。",
+        "two": "将 Velo 拖入列表并打开右侧开关（或手动点击 + 添加）。",
+        "three": "授权完成并按提示重开后，Velo 将自动接管全盘高速索引。"
+      },
+      "pitfallTitle": "避坑提示：",
+      "pitfallBody": "请勿手动重命名或移动正在授权中的 Velo.app；如开关未生效，请先退出后再重新打开 Velo。",
+      "openSettings": "打开系统设置",
+      "usePersonalMode": "先用个人目录模式",
+      "pollingChecking": "正在实时检测权限状态…",
+      "pollingWaiting": "等待授权中，开关打开后将自动识别",
+      "pollingGranted": "已检测到完全磁盘访问权限",
+      "fdaBannerText": "当前为个人目录模式，开启完全磁盘访问即可解锁全盘检索",
+      "fdaBannerAction": "解锁全盘索引"
+    },
+    "home": {
+      "title": "快捷开始",
+      "subtitle": "直接输入关键词、拼音或语法，或从下方快速进入常用位置",
+      "scopesTitle": "常用目录",
+      "scopeAll": "全部位置",
+      "scopeDesktop": "桌面",
+      "scopeDocuments": "文稿",
+      "scopeDownloads": "下载",
+      "scopePictures": "图片",
+      "scopeProjects": "代码项目",
+      "recentTitle": "最近打开",
+      "recentEmpty": "打开过的文件会自动出现在这里",
+      "presetsTitle": "智能预设",
+      "clearRecent": "清空记录",
+      "openHint": "按 ⌘1–⌘9 可快速打开前 9 项"
+    },
+    "presets": {
+      "title": "智能预设",
+      "largeFiles": "大文件 (>100MB)",
+      "recentWeek": "最近 7 天",
+      "recentMonth": "最近 30 天",
+      "screenshots": "屏幕截图",
+      "downloads": "下载内容",
+      "duplicates": "疑似重复",
+      "save": "保存当前为预设",
+      "delete": "删除预设"
+    },
+    "trash": {
+      "action": "移到废纸篓",
+      "confirmTitle": "移到废纸篓？",
+      "confirmMessage_one": "确定要将 \"{{name}}\" 移到废纸篓吗？",
+      "confirmMessage_other": "确定要将选中的 {{count}} 个项目移到废纸篓吗？",
+      "confirm": "移到废纸篓",
+      "cancel": "取消",
+      "success_one": "已将 \"{{name}}\" 移到废纸篓",
+      "success_other": "已将 {{count}} 个项目移到废纸篓",
+      "error": "移到废纸篓失败：{{message}}"
     }
   }
 }

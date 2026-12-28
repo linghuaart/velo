@@ -33,6 +33,7 @@ type SearchParams = {
   directoryQuery: string;
   directoryScopeOpen: boolean;
   caseSensitive: boolean;
+  pinyinEnabled?: boolean;
 };
 
 export const DIRECTORY_SCOPE_OPEN_STORAGE_KEY = 'cardinal.search.directoryScopeOpen';
@@ -92,6 +93,7 @@ const initialSearchParams: SearchParams = {
   directoryQuery: '',
   directoryScopeOpen: false,
   caseSensitive: false,
+  pinyinEnabled: true,
 };
 
 const readStoredDirectoryScopeOpen = (): boolean => {
@@ -278,7 +280,7 @@ export function useFileSearch(): UseFileSearchResult {
     const requestVersion = searchVersionRef.current + 1;
     searchVersionRef.current = requestVersion;
 
-    const { query, caseSensitive } = nextSearch;
+    const { query, caseSensitive, pinyinEnabled = true } = nextSearch;
     const directoryQuery = activeDirectoryQuery(nextSearch);
     const startTs = performance.now();
     const isInitial = !hasInitialSearchRunRef.current;
@@ -299,6 +301,7 @@ export function useFileSearch(): UseFileSearchResult {
         directoryQuery: searchParamOrNull(directoryQuery),
         options: {
           caseInsensitive: !caseSensitive,
+          ...(pinyinEnabled === false ? { pinyinEnabled: false } : {}),
         },
       });
 
@@ -413,7 +416,7 @@ export function useFileSearch(): UseFileSearchResult {
     }
 
     void handleSearch();
-  }, [handleSearch, searchParams.caseSensitive]);
+  }, [handleSearch, searchParams.caseSensitive, searchParams.pinyinEnabled]);
 
   const requestRescan = useCallback(async () => {
     await invoke('trigger_rescan');

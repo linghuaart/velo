@@ -1,5 +1,5 @@
 use block2::RcBlock;
-use crossbeam_channel::bounded;
+use crossbeam_channel::{RecvTimeoutError, bounded};
 use objc2::{AnyThread, rc::Retained};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWorkspace};
 use objc2_core_foundation::{CFNumber, CFString, CFURL, Type};
@@ -10,6 +10,7 @@ use objc2_quick_look_thumbnailing::{
     QLThumbnailGenerator, QLThumbnailRepresentation,
 };
 use std::ffi::c_void;
+use std::time::Duration;
 
 pub fn scale_with_aspect_ratio(
     width: f64,
@@ -28,6 +29,117 @@ pub fn icon_of_path(path: &str) -> Option<Vec<u8>> {
         return Some(data);
     }
     icon_of_path_ns(path)
+}
+
+pub fn icon_of_path_ns_sized(path: &str, max_size: f64) -> Option<Vec<u8>> {
+    let target = if max_size.is_finite() {
+        max_size
+    } else {
+        64.0
+    }
+    .clamp(16.0, 512.0);
+
+    objc2::rc::autoreleasepool(|_| -> Option<Vec<u8>> {
+        let path_ns = NSString::from_str(path);
+        let image = NSWorkspace::sharedWorkspace().iconForFile(&path_ns);
+        let old_size = image.size();
+        let (new_width, new_height) = if old_size.width > 0.0
+            && old_size.height > 0.0
+            && old_size.width.is_finite()
+            && old_size.height.is_finite()
+        {
+            scale_with_aspect_ratio(old_size.width, old_size.height, target, target)
+        } else {
+            (target, target)
+        };
+
+        let png_data: Retained<NSData> = unsafe {
+            let new_image = NSImage::imageWithSize_flipped_drawingHandler(
+                NSSize::new(new_width, new_height),
+                false,
+                &RcBlock::new(move |rect| {
+                    image.drawInRect(rect);
+                    true.into()
+                }),
+            );
+            NSBitmapImageRep::imageRepWithData(&*new_image.TIFFRepresentation()?)?
+                .representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )?
+        };
+        Some(png_data.to_vec())
+    })
+}
+
+pub fn thumbnail_of_path_ql(path: &str, max_size: f64) -> Option<Vec<u8>> {
+    let clamped = if max_size.is_finite() {
+        max_size
+    } else {
+        180.0
+    }
+    .clamp(64.0, 512.0);
+    let request_size = match image_dimension(path) {
+        Some((w, h)) if w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() => {
+            scale_with_aspect_ratio(w, h, clamped, clamped)
+        }
+        _ => (clamped, clamped),
+    };
+
+    let ql_result = objc2::rc::autoreleasepool(|_| -> Option<Vec<u8>> {
+        const THUMBNAIL_SCALE: f64 = 2.0;
+        const TIMEOUT: Duration = Duration::from_millis(1500);
+
+        let path_url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let generator = unsafe { QLThumbnailGenerator::sharedGenerator() };
+        let (tx, rx) = bounded(1);
+        let request = unsafe {
+            QLThumbnailGenerationRequest::initWithFileAtURL_size_scale_representationTypes(
+                QLThumbnailGenerationRequest::alloc(),
+                &path_url,
+                NSSize::new(request_size.0, request_size.1),
+                THUMBNAIL_SCALE,
+                QLThumbnailGenerationRequestRepresentationTypes::Thumbnail,
+            )
+        };
+        unsafe {
+            generator.generateBestRepresentationForRequest_completionHandler(
+                &request,
+                &RcBlock::new(
+                    move |result: *mut QLThumbnailRepresentation, _error: *mut NSError| {
+                        let data = objc2::rc::autoreleasepool(|_| {
+                            result.as_ref().and_then(|result| {
+                                Some(
+                                    NSBitmapImageRep::imageRepWithData(
+                                        &*result.NSImage().TIFFRepresentation()?,
+                                    )?
+                                    .representationUsingType_properties(
+                                        NSBitmapImageFileType::PNG,
+                                        &NSDictionary::new(),
+                                    )?
+                                    .to_vec(),
+                                )
+                            })
+                        });
+                        let _ = tx.send(data);
+                    },
+                ),
+            );
+        }
+
+        match rx.recv_timeout(TIMEOUT) {
+            Ok(data) => data,
+            Err(RecvTimeoutError::Timeout) => {
+                unsafe {
+                    generator.cancelRequest(&request);
+                }
+                None
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
+    });
+
+    ql_result.or_else(|| icon_of_path_ns_sized(path, max_size))
 }
 
 // https://stackoverflow.com/questions/73062803/resizing-nsimage-keeping-aspect-ratio-reducing-the-image-size-while-trying-to-sc
@@ -209,6 +321,38 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert!(image_dimension(&pwd).is_none());
+    }
+
+    #[test]
+    fn test_icon_of_path_ns_sized_clamps_and_returns_png() {
+        let pwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let data = icon_of_path_ns_sized(&pwd, 128.0).expect("sized NS icon should succeed");
+        assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let small = icon_of_path_ns_sized(&pwd, 4.0).expect("clamped small icon should succeed");
+        assert!(small.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let large = icon_of_path_ns_sized(&pwd, 9999.0).expect("clamped large icon should succeed");
+        assert!(large.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(large.len() >= small.len());
+    }
+
+    #[test]
+    fn test_thumbnail_of_path_ql_image_and_fallback() {
+        let image_data = thumbnail_of_path_ql("../cardinal/mac-icon_1024x1024.png", 256.0)
+            .expect("thumbnail for image should succeed");
+        assert!(image_data.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let pwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let dir_data =
+            thumbnail_of_path_ql(&pwd, 128.0).expect("thumbnail for directory should fall back");
+        assert!(dir_data.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]

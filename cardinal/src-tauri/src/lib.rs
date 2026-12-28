@@ -1,34 +1,44 @@
 mod background;
 mod commands;
 mod lifecycle;
+mod preview;
 mod quicklook;
 mod search_activity;
 mod sort;
+mod velo_actions;
 mod window_controls;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use background::{
     BackgroundLoopChannels, IconPayload, build_search_cache, emit_status_bar_update,
     run_background_event_loop,
 };
 use cardinal_sdk::EventWatcher;
 use commands::{
-    NodeInfoRequest, SearchJob, SearchState, WatchConfigUpdate, activate_main_window,
-    close_quicklook, copy_files_to_clipboard, get_app_status, get_nodes_info, get_sorted_view,
-    hide_main_window, normalize_watch_config, open_in_finder, open_path, search,
-    set_tray_activation_policy, set_watch_config, start_logic, toggle_main_window,
+    NodeInfoRequest, RescanRequest, SearchJob, SearchState, SharedSortedViewCache,
+    WatchConfigUpdate, activate_main_window, close_quicklook, copy_files_to_clipboard,
+    get_app_status, get_cache_info, get_nodes_info, get_smart_ranked_view, get_sorted_view,
+    hide_main_window, normalize_watch_config, open_in_finder, open_path, rebuild_cache_cold,
+    search, set_tray_activation_policy, set_watch_config, start_logic, toggle_main_window,
     toggle_quicklook, trigger_rescan, update_icon_viewport, update_quicklook,
+};
+use preview::{get_file_preview, get_thumbnails_batch};
+use velo_actions::{
+    get_app_bundle_path, get_available_editors, get_quick_scopes, move_to_trash,
+    open_full_disk_access_settings, open_in_editor, open_in_terminal, pick_folder,
+    read_files_for_ai_context,
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use lifecycle::{
     APP_QUIT, AppLifecycleState, EXIT_REQUESTED, emit_app_state, load_app_state, update_app_state,
 };
 use once_cell::sync::OnceCell;
+use parking_lot::Mutex;
 use search_cache::{SearchCache, SlabIndex};
 use search_cancel::CancellationToken;
 use std::{
     path::{Path, PathBuf},
-    sync::{Once, atomic::Ordering},
+    sync::{Arc, Once, atomic::Ordering},
     time::Duration,
 };
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
@@ -36,7 +46,7 @@ use tracing::{info, level_filters::LevelFilter, warn};
 use tracing_subscriber::EnvFilter;
 use window_controls::{activate_window, hide_window};
 
-static DB_PATH: OnceCell<PathBuf> = OnceCell::new();
+pub(crate) static DB_PATH: OnceCell<PathBuf> = OnceCell::new();
 pub(crate) static LOGIC_START: OnceCell<Sender<LogicStartConfig>> = OnceCell::new();
 pub(crate) const DEFAULT_SYSTEM_IGNORE_PATH: &str = "/System/Volumes/Data";
 const FSE_LATENCY_SECS: f64 = 0.1;
@@ -61,7 +71,8 @@ pub fn run() -> Result<()> {
     let (search_tx, search_rx) = unbounded::<SearchJob>();
     let (node_info_tx, node_info_rx) = unbounded::<NodeInfoRequest>();
     let (icon_viewport_tx, icon_viewport_rx) = unbounded::<(u64, Vec<SlabIndex>)>();
-    let (rescan_tx, rescan_rx) = unbounded::<CancellationToken>();
+    let (rescan_tx, rescan_rx) = unbounded::<RescanRequest>();
+    let sorted_view_cache: SharedSortedViewCache = Arc::new(Mutex::new(None));
     let (watch_config_tx, watch_config_rx) = unbounded::<WatchConfigUpdate>();
     let (icon_update_tx, icon_update_rx) = unbounded::<IconPayload>();
     let (update_window_state_tx, update_window_state_rx) = bounded::<()>(1);
@@ -82,6 +93,8 @@ pub fn run() -> Result<()> {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_macos_permissions::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .on_window_event(move |window, event| {
             if window.label() != "main" {
                 return;
@@ -119,14 +132,18 @@ pub fn run() -> Result<()> {
             icon_viewport_tx.clone(),
             rescan_tx.clone(),
             watch_config_tx.clone(),
+            sorted_view_cache.clone(),
             update_window_state_tx.clone(),
         ))
         .invoke_handler(tauri::generate_handler![
             search,
             get_nodes_info,
             get_sorted_view,
+            get_smart_ranked_view,
             update_icon_viewport,
             get_app_status,
+            get_cache_info,
+            rebuild_cache_cold,
             trigger_rescan,
             set_watch_config,
             open_in_finder,
@@ -140,12 +157,23 @@ pub fn run() -> Result<()> {
             toggle_main_window,
             set_tray_activation_policy,
             copy_files_to_clipboard,
+            get_file_preview,
+            get_thumbnails_batch,
+            move_to_trash,
+            open_in_terminal,
+            open_in_editor,
+            get_available_editors,
+            get_app_bundle_path,
+            get_quick_scopes,
+            pick_folder,
+            open_full_disk_access_settings,
+            read_files_for_ai_context,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
 
     let db_path = DB_PATH
-        .get_or_try_init(|| app.path().app_config_dir().map(|p| p.join("cardinal.db")))
+        .get_or_try_init(|| app.path().app_config_dir().map(|p| p.join("velo.db")))
         .expect("Failed to initialize database path");
 
     let app_handle = &app.handle().to_owned();
@@ -180,7 +208,7 @@ pub fn run() -> Result<()> {
                 return;
             };
 
-            run_logic_thread(app_handle, db_path, channels, config);
+            run_logic_thread(app_handle, db_path, channels, config, sorted_view_cache);
         });
 
         app.run(move |app_handle, event| match event {
@@ -226,6 +254,7 @@ fn run_logic_thread(
     db_path: &Path,
     channels: BackgroundLoopChannels,
     config: LogicStartConfig,
+    sorted_view_cache: SharedSortedViewCache,
 ) {
     let Some((watch_root, ignore_paths, include_paths)) = normalize_watch_config(
         &config.watch_root,
@@ -309,6 +338,7 @@ fn run_logic_thread(
         watch_root.to_string(),
         FSE_LATENCY_SECS,
         db_path.to_path_buf(),
+        sorted_view_cache,
     );
 
     info!("Background thread exited");
@@ -322,19 +352,27 @@ fn flush_cache_to_file_once(finish_tx: &Sender<Sender<Option<SearchCache>>>, db_
     }
     FLUSH_ONCE.call_once(move || {
         let (cache_tx, cache_rx) = bounded::<Option<SearchCache>>(1);
-        finish_tx
-            .send(cache_tx)
-            .context("cache_tx is closed")
-            .unwrap();
-        if let Some(cache) = cache_rx.recv().context("cache_tx is closed").unwrap() {
-            cache
-                .flush_to_file(db_path)
-                .context("Failed to write cache to file")
-                .unwrap();
-
-            info!("Cache flushed successfully to {:?}", db_path);
-        } else {
-            info!("Cancelled before data constructed, no cache to flush");
+        if let Err(err) = finish_tx.send_timeout(cache_tx, Duration::from_secs(2)) {
+            warn!("Failed to send finish signal for cache flush: {err}");
+            return;
+        }
+        match cache_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Some(cache)) => {
+                if let Err(err) = cache.flush_to_file(db_path) {
+                    warn!("Failed to write cache to file {:?}: {err:?}", db_path);
+                } else {
+                    info!("Cache flushed successfully to {:?}", db_path);
+                }
+            }
+            Ok(None) => {
+                info!("Cancelled before data constructed, no cache to flush");
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                warn!("Timed out waiting for cache flush snapshot during exit");
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                warn!("Cache flush reply channel disconnected during exit");
+            }
         }
     });
 }

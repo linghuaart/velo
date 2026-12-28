@@ -7,11 +7,14 @@
     "core:default",
     "core:app:allow-default-window-icon",
     "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
     "opener:default",
     "macos-permissions:default",
     "drag:default",
     "global-shortcut:allow-is-registered",
     "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister"
+    "global-shortcut:allow-unregister",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

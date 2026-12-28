@@ -66,6 +66,7 @@ fn tag_filter_matches_case_insensitive() {
         "tag:project",
         SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -92,6 +93,7 @@ fn tag_filter_matches_substring() {
         "tag:Alpha",
         SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -140,6 +142,7 @@ fn tag_filter_case_sensitive_exact_match() {
         "tag:Project",
         SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -170,6 +173,7 @@ fn tag_filter_case_insensitive_matches_both() {
         "tag:project",
         SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -830,6 +834,7 @@ fn tag_filter_case_sensitive_substring() {
         "tag:Alpha",
         SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -870,6 +875,7 @@ fn tag_filter_mixed_case_in_query() {
         "tag:PrOjEcT",
         SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -998,6 +1004,7 @@ fn tag_filter_list_case_insensitive_duplicates() {
         "tag:Project;project;PROJECT",
         SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -1221,6 +1228,7 @@ fn tag_filter_partial_match_at_word_boundary() {
         "tag:work",
         SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -1266,6 +1274,7 @@ fn tag_filter_list_case_sensitive_no_match() {
         "tag:Project;Important",
         SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));
@@ -1287,6 +1296,7 @@ fn tag_filter_list_case_insensitive_match() {
         "tag:Project;Important",
         SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         },
         CancellationToken::noop(),
     ));

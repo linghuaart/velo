@@ -21,6 +21,7 @@ type FileRowProps = {
   selectedPathsForDrag?: string[];
   caseInsensitive?: boolean;
   highlightTerms?: readonly string[];
+  quickOpenIndex?: number;
 };
 
 export const FileRow = memo(function FileRow({
@@ -34,6 +35,7 @@ export const FileRow = memo(function FileRow({
   selectedPathsForDrag = [],
   caseInsensitive,
   highlightTerms,
+  quickOpenIndex,
 }: FileRowProps): React.JSX.Element {
   const pendingSelectRef = useRef<{
     isShift: boolean;
@@ -160,6 +162,12 @@ export const FileRow = memo(function FileRow({
           highlightTerms={highlightTerms}
           caseInsensitive={caseInsensitive}
         />
+        {quickOpenIndex != null &&
+        Number.isInteger(quickOpenIndex) &&
+        quickOpenIndex >= 1 &&
+        quickOpenIndex <= 9 ? (
+          <kbd className="velo-row-kbd">⌘{quickOpenIndex}</kbd>
+        ) : null}
       </div>
       {/* Directory column renders the parent path (the filename column already shows the leaf). */}
       <span className="path-text" title={directoryPath}>

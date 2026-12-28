@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Menu } from '@tauri-apps/api/menu';
 import type { MenuItemOptions } from '@tauri-apps/api/menu';
 import { useTranslation } from 'react-i18next';
+import type { TrashResult } from '../types/velo';
 import { openResultPath } from '../utils/openResultPath';
 import { splitPath } from '../utils/path';
 
@@ -15,6 +16,9 @@ type UseContextMenuResult = {
 export function useContextMenu(
   autoFitColumns: (() => void) | null = null,
   onQuickLookRequest?: () => void | Promise<void>,
+  onTrashRequest?: (paths: string[]) => void,
+  onOpenPath?: (path: string) => void,
+  onCopyAiReference?: (paths: string[]) => void,
 ): UseContextMenuResult {
   const { t } = useTranslation();
   const writeClipboard = useCallback((text: string) => {
@@ -42,7 +46,8 @@ export function useContextMenu(
           text: t('contextMenu.openItem'),
           accelerator: 'Cmd+O',
           action: () => {
-            targetPaths.forEach((itemPath) => openResultPath(itemPath));
+            const openFn = onOpenPath ?? openResultPath;
+            targetPaths.forEach((itemPath) => openFn(itemPath));
           },
         },
         {
@@ -53,6 +58,18 @@ export function useContextMenu(
             targetPaths.forEach((itemPath) => {
               void invoke('open_in_finder', { path: itemPath });
             });
+          },
+        },
+        {
+          id: 'context_menu.open_in_terminal',
+          text: t('contextMenu.openInTerminal'),
+          action: () => {
+            const firstPath = targetPaths[0];
+            if (firstPath) {
+              void invoke('open_in_terminal', { path: firstPath }).catch((error) => {
+                console.error('Failed to open folder in terminal', error);
+              });
+            }
           },
         },
         {
@@ -73,6 +90,18 @@ export function useContextMenu(
             writeClipboard(targetPaths.join('\n'));
           },
         },
+        ...(onCopyAiReference
+          ? [
+              {
+                id: 'context_menu.copy_ai_reference',
+                text: '复制为 AI @路径引用',
+                accelerator: 'Cmd+Shift+A',
+                action: () => {
+                  onCopyAiReference(targetPaths);
+                },
+              },
+            ]
+          : []),
         {
           id: 'context_menu.copy_files',
           text: copyLabel,
@@ -81,6 +110,25 @@ export function useContextMenu(
             void invoke('copy_files_to_clipboard', { paths: targetPaths }).catch((error) => {
               console.error('Failed to copy files to clipboard', error);
             });
+          },
+        },
+        {
+          id: 'context_menu.move_to_trash',
+          text: t('contextMenu.moveToTrash'),
+          action: () => {
+            if (onTrashRequest) {
+              onTrashRequest(targetPaths);
+              return;
+            }
+            void invoke<TrashResult>('move_to_trash', { paths: targetPaths })
+              .then((result) => {
+                if (result?.failed?.length) {
+                  console.error('Failed to move some files to trash', result.failed);
+                }
+              })
+              .catch((error) => {
+                console.error('Failed to move files to trash', error);
+              });
           },
         },
       ];
@@ -98,7 +146,7 @@ export function useContextMenu(
 
       return items;
     },
-    [onQuickLookRequest, t, writeClipboard],
+    [onCopyAiReference, onOpenPath, onQuickLookRequest, onTrashRequest, t, writeClipboard],
   );
 
   const buildHeaderMenuItems = useCallback((): MenuItemOptions[] => {

@@ -1,5 +1,8 @@
 use crate::{
-    commands::{NodeInfoRequest, SearchJob, WatchConfigUpdate},
+    commands::{
+        NodeInfoRequest, RescanRequest, SearchJob, SharedSortedViewCache, WatchConfigUpdate,
+        clear_sorted_view_cache, validate_cold_delete_db_path,
+    },
     lifecycle::{APP_QUIT, AppLifecycleState, load_app_state, update_app_state},
     search_activity,
     window_controls::is_main_window_foreground,
@@ -22,7 +25,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -45,9 +48,33 @@ pub struct BackgroundLoopChannels {
     pub search_rx: Receiver<SearchJob>,
     pub node_info_rx: Receiver<NodeInfoRequest>,
     pub icon_viewport_rx: Receiver<(u64, Vec<SlabIndex>)>,
-    pub rescan_rx: Receiver<CancellationToken>,
+    pub rescan_rx: Receiver<RescanRequest>,
     pub watch_config_rx: Receiver<WatchConfigUpdate>,
     pub icon_update_tx: Sender<IconPayload>,
+}
+
+fn remove_cold_cache_files(db_path: &Path) {
+    if let Err(err) = validate_cold_delete_db_path(db_path) {
+        warn!("{err}");
+        return;
+    }
+
+    // Remove velo.db, literal velo.db.sctmp, and persistent.rs's `with_extension(".sctmp")` path (velo..sctmp).
+    let targets = [
+        db_path.to_path_buf(),
+        db_path.with_extension("db.sctmp"),
+        db_path.with_extension(".sctmp"),
+    ];
+    for target in targets {
+        match std::fs::remove_file(&target) {
+            Ok(()) => info!("Removed cold cache file: {}", target.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!(
+                "Failed to remove cold cache file {}: {e}",
+                target.display()
+            ),
+        }
+    }
 }
 
 pub fn reset_status_bar(app_handle: &AppHandle) {
@@ -101,6 +128,7 @@ fn handle_watch_config_update(
     fse_latency_secs: f64,
     history_ready: &mut bool,
     processed_events: &mut usize,
+    sorted_view_cache: &SharedSortedViewCache,
 ) {
     info!("Received watch config update: {:?}", update);
     let WatchConfigUpdate {
@@ -154,6 +182,7 @@ fn handle_watch_config_update(
     };
 
     *cache = next_cache;
+    clear_sorted_view_cache(sorted_view_cache);
     *watch_root = next_watch_root.to_string();
     *event_watcher = if cache.is_noop() {
         EventWatcher::noop()
@@ -309,6 +338,7 @@ pub fn run_background_event_loop(
     mut watch_root: String,
     fse_latency_secs: f64,
     db_path: PathBuf,
+    sorted_view_cache: SharedSortedViewCache,
 ) {
     let BackgroundLoopChannels {
         finish_rx,
@@ -379,9 +409,20 @@ pub fn run_background_event_loop(
                 handle_icon_viewport_update(&mut cache, update, &icon_update_tx);
             }
             recv(rescan_rx) -> request => {
-                let scan_cancellation_token = request.expect("Rescan channel closed");
-                info!("Manual rescan requested");
-                perform_rescan(
+                let req = request.expect("Rescan channel closed");
+                if req.token.is_cancelled().is_none() {
+                    info!("Skipping stale rescan request");
+                    continue;
+                }
+                if req.cold_delete_db {
+                    info!("Cold cache rebuild requested");
+                    update_app_state(app_handle, AppLifecycleState::Initializing);
+                    clear_sorted_view_cache(&sorted_view_cache);
+                    remove_cold_cache_files(&db_path);
+                } else {
+                    info!("Manual rescan requested");
+                }
+                let stopped = perform_rescan(
                     app_handle,
                     &mut cache,
                     &mut event_watcher,
@@ -389,8 +430,22 @@ pub fn run_background_event_loop(
                     fse_latency_secs,
                     &mut history_ready,
                     &mut processed_events,
-                    scan_cancellation_token,
+                    req.token,
                 );
+                clear_sorted_view_cache(&sorted_view_cache);
+                if req.cold_delete_db && !stopped && !cache.is_noop() {
+                    if let Err(e) = cache.flush_snapshot_to_file(&db_path) {
+                        warn!(
+                            "Failed to persist freshly rebuilt cache to {:?}: {e:?}",
+                            db_path
+                        );
+                    } else {
+                        info!(
+                            "Persisted freshly rebuilt cache snapshot to {:?}",
+                            db_path
+                        );
+                    }
+                }
             }
             recv(watch_config_rx) -> update => {
                 let next_update = update.expect("Watch config channel closed");
@@ -403,6 +458,7 @@ pub fn run_background_event_loop(
                     fse_latency_secs,
                     &mut history_ready,
                     &mut processed_events,
+                    &sorted_view_cache,
                 );
             }
             recv(event_watcher) -> events => {
@@ -458,10 +514,10 @@ fn perform_rescan(
     history_ready: &mut bool,
     processed_events: &mut usize,
     scan_cancellation_token: CancellationToken,
-) {
+) -> bool {
     if scan_cancellation_token.is_cancelled().is_none() {
         info!("Skipping stale rescan request");
-        return;
+        return true;
     }
 
     *event_watcher = EventWatcher::noop();
@@ -509,6 +565,7 @@ fn perform_rescan(
         )
         .1
     };
+    stopped
 }
 
 fn unix_timestamp_now() -> i64 {
@@ -1308,5 +1365,41 @@ mod tests {
         let flushed = start_flush_checks(|| false, || true, &mut cache, &mut pending);
         assert!(flushed, "idle flush should be satisfied");
         assert_eq!(cache.flushes, 4, "second idle flush");
+    }
+
+    #[test]
+    fn remove_cold_cache_files_cleans_db_and_sctmp_residuals() {
+        let dir = std::env::temp_dir().join(format!(
+            "velo_cold_cleanup_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("velo.db");
+        let tmp_literal = dir.join("velo.db.sctmp");
+        let tmp_with_ext = db.with_extension(".sctmp");
+        let unrelated = dir.join("keep.txt");
+
+        std::fs::write(&db, b"db").unwrap();
+        std::fs::write(&tmp_literal, b"tmp1").unwrap();
+        std::fs::write(&tmp_with_ext, b"tmp2").unwrap();
+        std::fs::write(&unrelated, b"keep").unwrap();
+
+        remove_cold_cache_files(&db);
+
+        assert!(!db.exists());
+        assert!(!tmp_literal.exists());
+        assert!(!tmp_with_ext.exists());
+        assert!(unrelated.exists());
+
+        // Unexpected filename must be ignored
+        let other_db = dir.join("other.db");
+        std::fs::write(&other_db, b"safe").unwrap();
+        remove_cold_cache_files(&other_db);
+        assert!(other_db.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

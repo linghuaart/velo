@@ -1,6 +1,7 @@
 use crate::{
     SearchCache, SearchOptions, SegmentKind, SegmentMatcher, SegmentMatcherConcrete, SlabIndex,
     SlabNodeMetadataCompact, build_segment_matchers, cache::NAME_POOL,
+    pinyin_match::matches_pinyin,
 };
 use anyhow::{Result, anyhow, bail};
 use cardinal_syntax::{
@@ -171,7 +172,43 @@ impl SearchCache {
         }
         let matchers = build_segment_matchers(&segments, options)
             .map_err(|err| anyhow!("Invalid regex pattern: {err}"))?;
-        Ok(self.execute_matchers(&matchers, token))
+        let Some(nodes) = self.execute_matchers(&matchers, token) else {
+            return Ok(None);
+        };
+        Ok(Some(nodes))
+    }
+
+    pub(crate) fn evaluate_fuzzy_fallback(
+        &self,
+        word: &str,
+        base: Option<&Vec<SlabIndex>>,
+        token: CancellationToken,
+    ) -> Result<Option<Vec<SlabIndex>>> {
+        const FUZZY_NAME_LIMIT: usize = 400;
+        const FUZZY_NODE_LIMIT: usize = 200;
+
+        let needle_lower = word.to_ascii_lowercase();
+        let Some(fuzzy_names) =
+            NAME_POOL.search_fuzzy_subsequence(&needle_lower, FUZZY_NAME_LIMIT, token)
+        else {
+            return Ok(None);
+        };
+        let mut nodes = Vec::new();
+        for (i, name) in fuzzy_names.iter().enumerate() {
+            if token.is_cancelled_sparse(i).is_none() {
+                return Ok(None);
+            }
+            if let Some(indices) = self.name_index.get(name) {
+                nodes.extend(indices.iter().copied());
+            }
+        }
+        if let Some(base) = base
+            && intersect_in_place(&mut nodes, base, token).is_none()
+        {
+            return Ok(None);
+        }
+        nodes.truncate(FUZZY_NODE_LIMIT);
+        Ok(Some(nodes))
     }
 
     fn execute_matchers(
@@ -250,15 +287,31 @@ impl SearchCache {
         matcher: &SegmentMatcherConcrete,
         token: CancellationToken,
     ) -> Option<Vec<SlabIndex>> {
-        let names: BTreeSet<_> = match matcher {
+        let mut names: BTreeSet<_> = match matcher {
             SegmentMatcherConcrete::Plain { kind, needle } => match kind {
                 SegmentKind::Substr => NAME_POOL.search_substr(needle, token),
                 SegmentKind::Prefix => NAME_POOL.search_prefix(needle, token),
                 SegmentKind::Suffix => NAME_POOL.search_suffix(needle, token),
                 SegmentKind::Exact => NAME_POOL.search_exact(needle, token),
             },
-            SegmentMatcherConcrete::Regex { regex } => NAME_POOL.search_regex(regex, token),
+            SegmentMatcherConcrete::PlainCaseInsensitive {
+                kind, needle_lower, ..
+            } => match kind {
+                SegmentKind::Substr => NAME_POOL.search_substr_ascii_ci(needle_lower, token),
+                SegmentKind::Prefix => NAME_POOL.search_prefix_ascii_ci(needle_lower, token),
+                SegmentKind::Suffix => NAME_POOL.search_suffix_ascii_ci(needle_lower, token),
+                SegmentKind::Exact => NAME_POOL.search_exact_ascii_ci(needle_lower, token),
+            },
+            SegmentMatcherConcrete::Regex { regex, .. } => NAME_POOL.search_regex(regex, token),
         }?;
+        if let Some((kind, needle_lower)) = matcher.pinyin_query() {
+            for (i, name) in self.name_index.cjk_names_iter().enumerate() {
+                token.is_cancelled_sparse(i)?;
+                if !names.contains(name) && matches_pinyin(name, needle_lower, kind) {
+                    names.insert(name);
+                }
+            }
+        }
         let mut nodes = Vec::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
             token.is_cancelled_sparse(i)?;
@@ -374,7 +427,10 @@ impl SearchCache {
         let regex = builder
             .build()
             .map_err(|err| anyhow!("Invalid regex pattern: {err}"))?;
-        let matcher = SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex });
+        let matcher = SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex {
+            regex,
+            pinyin: None,
+        });
         Ok(self.execute_matchers(std::slice::from_ref(&matcher), token))
     }
 

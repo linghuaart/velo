@@ -1,9 +1,20 @@
+use crate::pinyin_match::is_pinyin_query;
 use query_segmentation::{Segment, SegmentConcrete};
 use regex::{Regex, RegexBuilder};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SearchOptions {
     pub case_insensitive: bool,
+    pub pinyin_enabled: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            case_insensitive: false,
+            pinyin_enabled: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23,8 +34,19 @@ pub(crate) enum SegmentMatcher {
 
 #[derive(Clone, Debug)]
 pub(crate) enum SegmentMatcherConcrete {
-    Plain { kind: SegmentKind, needle: String },
-    Regex { regex: Regex },
+    Plain {
+        kind: SegmentKind,
+        needle: String,
+    },
+    PlainCaseInsensitive {
+        kind: SegmentKind,
+        needle_lower: String,
+        pinyin: Option<(SegmentKind, String)>,
+    },
+    Regex {
+        regex: Regex,
+        pinyin: Option<(SegmentKind, String)>,
+    },
 }
 
 impl SegmentMatcherConcrete {
@@ -36,7 +58,52 @@ impl SegmentMatcherConcrete {
                 SegmentKind::Suffix => candidate.ends_with(needle),
                 SegmentKind::Exact => candidate == needle,
             },
-            SegmentMatcherConcrete::Regex { regex } => regex.is_match(candidate),
+            SegmentMatcherConcrete::PlainCaseInsensitive {
+                kind,
+                needle_lower,
+                pinyin,
+            } => {
+                let matched = match kind {
+                    SegmentKind::Substr => namepool::contains_ascii_ci(candidate, needle_lower),
+                    SegmentKind::Prefix => namepool::starts_with_ascii_ci(candidate, needle_lower),
+                    SegmentKind::Suffix => namepool::ends_with_ascii_ci(candidate, needle_lower),
+                    SegmentKind::Exact => namepool::eq_ascii_ci(candidate, needle_lower),
+                };
+                if matched {
+                    return true;
+                }
+                if let Some((pinyin_kind, pinyin_needle)) = pinyin {
+                    return crate::pinyin_match::matches_pinyin(
+                        candidate,
+                        pinyin_needle,
+                        *pinyin_kind,
+                    );
+                }
+                false
+            }
+            SegmentMatcherConcrete::Regex { regex, pinyin } => {
+                if regex.is_match(candidate) {
+                    return true;
+                }
+                if let Some((kind, needle_lower)) = pinyin {
+                    return crate::pinyin_match::matches_pinyin(candidate, needle_lower, *kind);
+                }
+                false
+            }
+        }
+    }
+
+    pub(crate) fn pinyin_query(&self) -> Option<(SegmentKind, &str)> {
+        match self {
+            SegmentMatcherConcrete::PlainCaseInsensitive {
+                pinyin: Some((kind, needle_lower)),
+                ..
+            }
+            | SegmentMatcherConcrete::Regex {
+                pinyin: Some((kind, needle_lower)),
+                ..
+            } => Some((*kind, needle_lower.as_str())),
+            _ => None,
         }
     }
 }
@@ -80,6 +147,21 @@ fn build_concrete_segment_matcher(
     let kind = segment_kind(segment);
     let value = segment_value(segment);
     let is_wildcard = value.contains('*') || value.contains('?');
+    if options.case_insensitive && !is_wildcard && value.is_ascii() {
+        let needle_lower = value.to_ascii_lowercase();
+        let pinyin = if options.pinyin_enabled && is_pinyin_query(value) {
+            Some((kind, needle_lower.clone()))
+        } else {
+            None
+        };
+        return Ok(SegmentMatcher::Concrete(
+            SegmentMatcherConcrete::PlainCaseInsensitive {
+                kind,
+                needle_lower,
+                pinyin,
+            },
+        ));
+    }
     if options.case_insensitive || is_wildcard {
         let pattern = if is_wildcard {
             // Wildcard pattern is /exact/ by default, so we don't need to
@@ -94,11 +176,20 @@ fn build_concrete_segment_matcher(
                 SegmentKind::Exact => format!("^(?:{base})$"),
             }
         };
+        let pinyin = if options.case_insensitive
+            && options.pinyin_enabled
+            && !is_wildcard
+            && is_pinyin_query(value)
+        {
+            Some((kind, value.to_ascii_lowercase()))
+        } else {
+            None
+        };
         let mut builder = RegexBuilder::new(&pattern);
         builder.case_insensitive(options.case_insensitive);
-        builder
-            .build()
-            .map(|regex| SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }))
+        builder.build().map(|regex| {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, pinyin })
+        })
     } else {
         Ok(SegmentMatcher::Concrete(SegmentMatcherConcrete::Plain {
             kind,
@@ -220,6 +311,7 @@ mod tests {
             matchers[1],
             SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { .. })
                 | SegmentMatcher::Concrete(SegmentMatcherConcrete::Plain { .. })
+                | SegmentMatcher::Concrete(SegmentMatcherConcrete::PlainCaseInsensitive { .. })
         ));
     }
 
@@ -243,6 +335,7 @@ mod tests {
         ];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).expect("ok");
         assert_eq!(matchers.len(), 4);
@@ -261,31 +354,38 @@ mod tests {
     // --- build_segment_matchers with case_insensitive true (regex) ---
 
     #[test]
-    fn build_regex_matchers_case_insensitive() {
+    fn build_plain_ci_matchers_case_insensitive_ascii() {
         let segments = [
-            Segment::substr("mid"),
-            Segment::prefix("pre"),
-            Segment::suffix("suf"),
-            Segment::exact("exact"),
+            Segment::substr("MID"),
+            Segment::prefix("Pre"),
+            Segment::suffix("sUf"),
+            Segment::exact("ExAcT"),
         ];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).expect("ok");
         assert_eq!(matchers.len(), 4);
-        let patterns: Vec<_> = matchers
-            .iter()
-            .map(|m| match m {
-                SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                    regex.as_str().to_string()
+        let expected = [
+            (SegmentKind::Substr as u8, "mid"),
+            (SegmentKind::Prefix as u8, "pre"),
+            (SegmentKind::Suffix as u8, "suf"),
+            (SegmentKind::Exact as u8, "exact"),
+        ];
+        for (m, (exp_kind, exp_needle)) in matchers.iter().zip(expected.iter()) {
+            match m {
+                SegmentMatcher::Concrete(SegmentMatcherConcrete::PlainCaseInsensitive {
+                    kind,
+                    needle_lower,
+                    ..
+                }) => {
+                    assert_eq!(*kind as u8, *exp_kind);
+                    assert_eq!(needle_lower, exp_needle);
                 }
-                _ => panic!("Expected Regex matcher"),
-            })
-            .collect();
-        assert_eq!(patterns[0], "mid"); // substr
-        assert_eq!(patterns[1], "^(?:pre)"); // prefix
-        assert_eq!(patterns[2], "(?:suf)$"); // suffix
-        assert_eq!(patterns[3], "^(?:exact)$"); // exact
+                _ => panic!("Expected PlainCaseInsensitive matcher"),
+            }
+        }
     }
 
     // --- wildcard forces regex even when case_sensitive ---
@@ -295,11 +395,12 @@ mod tests {
         let segments = [Segment::exact("foo*bar?baz")];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).expect("ok");
         assert_eq!(matchers.len(), 1);
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, .. }) => {
                 assert_eq!(regex.as_str(), "^foo.*bar.baz$");
             }
             _ => panic!("Expected regex for wildcard segment"),
@@ -311,10 +412,11 @@ mod tests {
         let segments = [Segment::substr("A*B")];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).expect("ok");
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, .. }) => {
                 assert!(!regex.is_match("aXXb"));
                 assert!(regex.is_match("AXXB"));
             }
@@ -327,10 +429,11 @@ mod tests {
         let segments = [Segment::substr("A*B")];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).expect("ok");
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, .. }) => {
                 assert!(regex.is_match("aXXb"));
                 assert!(regex.is_match("AXXB"));
             }
@@ -387,13 +490,14 @@ mod tests {
         let segments = [Segment::substr("abc")];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let m = build_segment_matchers(&segments, opts).unwrap().remove(0);
         match m {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.is_match("zzzAbCzzz"));
+            SegmentMatcher::Concrete(matcher @ SegmentMatcherConcrete::PlainCaseInsensitive { .. }) => {
+                assert!(matcher.matches("zzzAbCzzz"));
             }
-            _ => panic!("Expected regex matcher"),
+            _ => panic!("Expected PlainCaseInsensitive matcher"),
         }
     }
 
@@ -402,14 +506,15 @@ mod tests {
         let segments = [Segment::prefix("abc")];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let m = build_segment_matchers(&segments, opts).unwrap().remove(0);
         match m {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.is_match("AbCzzz"));
-                assert!(!regex.is_match("zzzabc"));
+            SegmentMatcher::Concrete(matcher @ SegmentMatcherConcrete::PlainCaseInsensitive { .. }) => {
+                assert!(matcher.matches("AbCzzz"));
+                assert!(!matcher.matches("zzzabc"));
             }
-            _ => panic!("Expected regex matcher"),
+            _ => panic!("Expected PlainCaseInsensitive matcher"),
         }
     }
 
@@ -418,14 +523,15 @@ mod tests {
         let segments = [Segment::suffix("abc")];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let m = build_segment_matchers(&segments, opts).unwrap().remove(0);
         match m {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.is_match("zzzAbC"));
-                assert!(!regex.is_match("AbCzzz"));
+            SegmentMatcher::Concrete(matcher @ SegmentMatcherConcrete::PlainCaseInsensitive { .. }) => {
+                assert!(matcher.matches("zzzAbC"));
+                assert!(!matcher.matches("AbCzzz"));
             }
-            _ => panic!("Expected regex matcher"),
+            _ => panic!("Expected PlainCaseInsensitive matcher"),
         }
     }
 
@@ -434,14 +540,15 @@ mod tests {
         let segments = [Segment::exact("abc")];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let m = build_segment_matchers(&segments, opts).unwrap().remove(0);
         match m {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.is_match("AbC"));
-                assert!(!regex.is_match("xabc"));
+            SegmentMatcher::Concrete(matcher @ SegmentMatcherConcrete::PlainCaseInsensitive { .. }) => {
+                assert!(matcher.matches("AbC"));
+                assert!(!matcher.matches("xabc"));
             }
-            _ => panic!("Expected regex matcher"),
+            _ => panic!("Expected PlainCaseInsensitive matcher"),
         }
     }
 
@@ -457,6 +564,7 @@ mod tests {
         ];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         assert_eq!(matchers.len(), 4);
@@ -479,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_segments_all_regex_when_case_insensitive() {
+    fn mixed_segments_all_plain_ci_when_case_insensitive_ascii() {
         let segments = [
             Segment::substr("abc"),
             Segment::prefix("pre"),
@@ -488,12 +596,13 @@ mod tests {
         ];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         for m in matchers {
             assert!(matches!(
                 m,
-                SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { .. })
+                SegmentMatcher::Concrete(SegmentMatcherConcrete::PlainCaseInsensitive { .. })
             ));
         }
     }
@@ -505,10 +614,11 @@ mod tests {
         let segments = [Segment::exact("a+b*(c?)")];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, .. }) => {
                 // '?' is treated as wildcard -> '.'
                 assert_eq!(regex.as_str(), "^a\\+b.*\\(c.\\)$");
                 assert!(regex.is_match("a+bZZZ(c?)"));
@@ -525,6 +635,7 @@ mod tests {
         let segments = [Segment::substr("Café")];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         match &matchers[0] {
@@ -540,10 +651,11 @@ mod tests {
         let segments = [Segment::exact("Café")];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, .. }) => {
                 assert!(regex.is_match("café"));
                 // Basic ASCII case fold works; regex crate may not fold é to É on all platforms, so we only check lowercase.
             }
@@ -562,27 +674,46 @@ mod tests {
         ];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         assert_eq!(matchers.len(), 3);
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.as_str().starts_with("^(?:"))
+            SegmentMatcher::Concrete(
+                m @ SegmentMatcherConcrete::PlainCaseInsensitive {
+                    kind: SegmentKind::Prefix,
+                    ..
+                },
+            ) => {
+                assert!(m.matches("PREfix"));
+                assert!(!m.matches("xPREfix"));
             }
-            _ => panic!("regex expected"),
+            _ => panic!("PlainCaseInsensitive prefix expected"),
         }
         match &matchers[1] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.as_str().ends_with(")$"))
+            SegmentMatcher::Concrete(
+                m @ SegmentMatcherConcrete::PlainCaseInsensitive {
+                    kind: SegmentKind::Suffix,
+                    ..
+                },
+            ) => {
+                assert!(m.matches("fooSUF"));
+                assert!(!m.matches("fooSUFx"));
             }
-            _ => panic!("regex expected"),
+            _ => panic!("PlainCaseInsensitive suffix expected"),
         }
         match &matchers[2] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.as_str().starts_with("^(?:"));
-                assert!(regex.as_str().ends_with(")$"));
+            SegmentMatcher::Concrete(
+                m @ SegmentMatcherConcrete::PlainCaseInsensitive {
+                    kind: SegmentKind::Exact,
+                    ..
+                },
+            ) => {
+                assert!(m.matches("ALL"));
+                assert!(!m.matches("xALL"));
+                assert!(!m.matches("ALLx"));
             }
-            _ => panic!("regex expected"),
+            _ => panic!("PlainCaseInsensitive exact expected"),
         }
     }
 
@@ -594,14 +725,21 @@ mod tests {
         let segments = [Segment::exact(&long)];
         let opts = SearchOptions {
             case_insensitive: true,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         assert_eq!(matchers.len(), 1);
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
-                assert!(regex.as_str().starts_with("^(?:"));
+            SegmentMatcher::Concrete(
+                m @ SegmentMatcherConcrete::PlainCaseInsensitive {
+                    kind: SegmentKind::Exact,
+                    ..
+                },
+            ) => {
+                assert!(m.matches(&"A".repeat(10_000)));
+                assert!(!m.matches(&"A".repeat(9_999)));
             }
-            _ => panic!("Expected regex"),
+            _ => panic!("Expected PlainCaseInsensitive matcher"),
         }
     }
 
@@ -612,10 +750,11 @@ mod tests {
         let segments = [Segment::exact("a*b*c?d")];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         match &matchers[0] {
-            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex }) => {
+            SegmentMatcher::Concrete(SegmentMatcherConcrete::Regex { regex, .. }) => {
                 assert!(regex.is_match("aZZbYYcXd"));
                 assert!(!regex.is_match("abYcXdX"));
             }
@@ -630,6 +769,7 @@ mod tests {
         let segments = [Segment::substr("mid")];
         let opts = SearchOptions {
             case_insensitive: false,
+            ..Default::default()
         };
         let matchers = build_segment_matchers(&segments, opts).unwrap();
         match &matchers[0] {
@@ -644,6 +784,59 @@ mod tests {
                 );
             }
             _ => panic!("Expected plain matcher"),
+        }
+    }
+
+    #[test]
+    fn search_options_default_enables_pinyin() {
+        let opts = SearchOptions::default();
+        assert!(!opts.case_insensitive);
+        assert!(opts.pinyin_enabled);
+    }
+
+    #[test]
+    fn pinyin_enabled_controls_pinyin_matcher_attachment() {
+        let segments = [Segment::substr("ht")];
+
+        let enabled = SearchOptions {
+            case_insensitive: true,
+            pinyin_enabled: true,
+        };
+        let matcher_enabled = build_segment_matchers(&segments, enabled).unwrap().remove(0);
+        match matcher_enabled {
+            SegmentMatcher::Concrete(concrete) => {
+                assert!(matches!(
+                    concrete,
+                    SegmentMatcherConcrete::PlainCaseInsensitive { .. }
+                ));
+                assert!(matches!(
+                    concrete.pinyin_query(),
+                    Some((SegmentKind::Substr, "ht"))
+                ));
+                assert!(concrete.matches("合同.pdf"));
+                assert!(concrete.matches("HT.pdf"));
+            }
+            _ => panic!("Expected concrete matcher"),
+        }
+
+        let disabled = SearchOptions {
+            case_insensitive: true,
+            pinyin_enabled: false,
+        };
+        let matcher_disabled = build_segment_matchers(&segments, disabled)
+            .unwrap()
+            .remove(0);
+        match matcher_disabled {
+            SegmentMatcher::Concrete(concrete) => {
+                assert!(matches!(
+                    concrete,
+                    SegmentMatcherConcrete::PlainCaseInsensitive { .. }
+                ));
+                assert!(concrete.pinyin_query().is_none());
+                assert!(!concrete.matches("合同.pdf"));
+                assert!(concrete.matches("HT.pdf"));
+            }
+            _ => panic!("Expected concrete matcher"),
         }
     }
 

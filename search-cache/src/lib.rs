@@ -5,6 +5,7 @@ mod highlight;
 mod metadata_cache;
 mod name_index;
 mod persistent;
+mod pinyin_match;
 mod query;
 mod query_preprocessor;
 mod segment;

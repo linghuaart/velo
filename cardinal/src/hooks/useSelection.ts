@@ -9,6 +9,10 @@ type RowSelectOptions = {
   isCtrl: boolean;
 };
 
+type UseSelectionOptions = {
+  getItemFallback?: (index: number) => { path?: string } | undefined;
+};
+
 export type SelectionController = {
   selectedIndices: number[];
   selectedIndicesRef: MutableRefObject<number[]>;
@@ -18,7 +22,7 @@ export type SelectionController = {
   handleRowSelect: (rowIndex: number, options: RowSelectOptions) => void;
   selectSingleRow: (rowIndex: number) => void;
   clearSelection: () => void;
-  moveSelection: (delta: 1 | -1, options?: { extend?: boolean }) => void;
+  moveSelection: (delta: number, options?: { extend?: boolean }) => void;
 };
 
 /**
@@ -32,11 +36,14 @@ export const useSelection = (
   displayedResults: SlabIndex[],
   resultsVersion: number,
   virtualListRef: RefObject<VirtualListHandle | null>,
+  options?: UseSelectionOptions,
 ): SelectionController => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
   const [shiftAnchorIndex, setShiftAnchorIndex] = useState<number | null>(null);
   const selectedIndicesRef = useRef<number[]>([]);
+  const getItemFallbackRef = useRef(options?.getItemFallback);
+  getItemFallbackRef.current = options?.getItemFallback;
 
   const handleRowSelect = useCallback(
     (rowIndex: number, options: RowSelectOptions) => {
@@ -109,7 +116,7 @@ export const useSelection = (
   }, []);
 
   const moveSelection = useCallback(
-    (delta: 1 | -1, options?: { extend?: boolean }) => {
+    (delta: number, options?: { extend?: boolean }) => {
       if (displayedResults.length === 0) {
         return;
       }
@@ -122,7 +129,8 @@ export const useSelection = (
         return;
       }
 
-      const item = virtualListRef.current?.getItem(nextIndex);
+      const item =
+        virtualListRef.current?.getItem(nextIndex) ?? getItemFallbackRef.current?.(nextIndex);
       if (!item) {
         return;
       }
@@ -133,7 +141,7 @@ export const useSelection = (
         isCtrl: false,
       });
     },
-    [activeRowIndex, displayedResults.length, handleRowSelect],
+    [activeRowIndex, displayedResults.length, handleRowSelect, virtualListRef],
   );
 
   useEffect(() => {

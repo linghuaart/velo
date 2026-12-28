@@ -265,6 +265,7 @@ fn test_case_sensitivity() {
             "File",
             SearchOptions {
                 case_insensitive: false,
+                ..Default::default()
             },
             CancellationToken::noop(),
         )
@@ -283,6 +284,7 @@ fn test_case_sensitivity() {
             "file",
             SearchOptions {
                 case_insensitive: true,
+                ..Default::default()
             },
             CancellationToken::noop(),
         )

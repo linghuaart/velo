@@ -99,6 +99,9 @@ export function useFilesTabState({
       if (activeTab !== 'files') {
         return;
       }
+      if (event.nativeEvent?.isComposing || event.keyCode === 229) {
+        return;
+      }
 
       if (event.key === 'Enter') {
         submitFilesQuery(event.currentTarget.value, { immediate: true });
@@ -121,6 +124,9 @@ export function useFilesTabState({
 
   const onDirectoryInputKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent?.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (activeTab !== 'files' || event.key !== 'Enter') {
         return;
       }

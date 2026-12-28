@@ -37,7 +37,7 @@ export const SCROLLBAR_THUMB_MIN = 24;
 
 // Cache and performance tuning
 export const CACHE_SIZE = 1000;
-export const SEARCH_DEBOUNCE_MS = 300;
+export const SEARCH_DEBOUNCE_MS = 16;
 export const STATUS_FADE_DELAY_MS = 2000;
 export const OVERSCAN_ROW_COUNT = 1;
 
