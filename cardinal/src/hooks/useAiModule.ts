@@ -1,0 +1,685 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  AI_EVENTS,
+  AI_LOCAL_STORAGE_ENABLED_KEY,
+  DEFAULT_AI_CONFIG,
+  createEmptyAiSearchRequest,
+  type AiConfig,
+  type AiDownloadProgress,
+  type AiIndexProgress,
+  type AiModuleStatus,
+  type AiSearchHit,
+  type AiSearchRequest,
+  type AiSearchResponse,
+  type FileModality,
+  type ModelMirror,
+} from '../types/ai';
+
+const STATUS_POLL_INTERVAL_MS = 2500;
+
+export function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const win = window as unknown as Record<string, unknown>;
+  return Boolean(win.__TAURI_INTERNALS__ || win.__TAURI__);
+}
+
+function readPersistedEnabledFlag(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return false;
+    }
+    return window.localStorage.getItem(AI_LOCAL_STORAGE_ENABLED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writePersistedEnabledFlag(enabled: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    window.localStorage.setItem(AI_LOCAL_STORAGE_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota/privacy failures.
+  }
+}
+
+function toErrorMessage(err: unknown, fallback = 'AI 操作失败'): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  if (typeof err === 'string' && err.trim().length > 0) {
+    return err;
+  }
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim().length > 0) {
+      return msg;
+    }
+  }
+  return fallback;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('无法读取所选图片文件'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export type UseAiModuleOptions = {
+  /** Override Tauri runtime detection (useful in tests). */
+  isTauriOverride?: boolean;
+};
+
+export type UseAiModuleResult = {
+  config: AiConfig;
+  status: AiModuleStatus | null;
+  downloadProgress: AiDownloadProgress | null;
+  indexProgress: AiIndexProgress | null;
+  searchResponse: AiSearchResponse | null;
+  isSearching: boolean;
+  isLoadingConfig: boolean;
+  isLoadingStatus: boolean;
+  error: string | null;
+  isTauri: boolean;
+  clearError: () => void;
+  refreshConfig: () => Promise<AiConfig>;
+  updateConfig: (patch: Partial<AiConfig>) => Promise<AiConfig>;
+  setEnabled: (enabled: boolean) => Promise<AiConfig>;
+  refreshStatus: () => Promise<AiModuleStatus | null>;
+  downloadModels: (options?: { mirror?: ModelMirror; includeMedia?: boolean }) => Promise<void>;
+  cancelDownload: () => Promise<void>;
+  deleteModels: () => Promise<void>;
+  pickFolders: () => Promise<string[]>;
+  addIndexedFolders: (folders: string[]) => Promise<AiConfig>;
+  removeIndexedFolder: (folder: string) => Promise<AiConfig>;
+  addCodeFolders: (folders: string[]) => Promise<AiConfig>;
+  removeCodeFolder: (folder: string) => Promise<AiConfig>;
+  startIndex: (options?: { folders?: string[]; forceReindex?: boolean }) => Promise<void>;
+  pauseIndex: () => Promise<void>;
+  resumeIndex: () => Promise<void>;
+  cancelIndex: () => Promise<void>;
+  clearIndex: () => Promise<void>;
+  runSearch: (
+    request: Partial<AiSearchRequest> & { query?: string },
+  ) => Promise<AiSearchResponse | null>;
+  findSimilar: (
+    path: string,
+    options?: { colorHex?: string | null; limit?: number },
+  ) => Promise<AiSearchResponse | null>;
+  searchByImageFile: (
+    file: File,
+    options?: {
+      colorHex?: string | null;
+      colorTolerance?: number | null;
+      modalities?: FileModality[];
+      limit?: number;
+    },
+  ) => Promise<AiSearchResponse | null>;
+  searchClipboardImage: (options?: {
+    limit?: number;
+    colorHex?: string | null;
+  }) => Promise<AiSearchResponse | null>;
+  openHit: (hit: Pick<AiSearchHit, 'path' | 'loc' | 'modality'>) => Promise<void>;
+};
+
+export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult {
+  const isTauri = options.isTauriOverride ?? isTauriRuntime();
+  const [config, setConfig] = useState<AiConfig>(() => ({
+    ...DEFAULT_AI_CONFIG,
+    enabled: readPersistedEnabledFlag(),
+  }));
+  const [status, setStatus] = useState<AiModuleStatus | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<AiDownloadProgress | null>(null);
+  const [indexProgress, setIndexProgress] = useState<AiIndexProgress | null>(null);
+  const [searchResponse, setSearchResponse] = useState<AiSearchResponse | null>(null);
+  const [isSearching, setIsSearching] = useState(false);
+  const [isLoadingConfig, setIsLoadingConfig] = useState(false);
+  const [isLoadingStatus, setIsLoadingStatus] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const configRef = useRef<AiConfig>(config);
+  configRef.current = config;
+
+  const clearError = useCallback(() => setError(null), []);
+
+  const refreshConfig = useCallback(async (): Promise<AiConfig> => {
+    if (!isTauri) {
+      return configRef.current;
+    }
+    setIsLoadingConfig(true);
+    try {
+      const next = await invoke<AiConfig>('ai_get_config');
+      writePersistedEnabledFlag(next.enabled);
+      setConfig(next);
+      configRef.current = next;
+      return next;
+    } catch (err) {
+      setError(toErrorMessage(err, '读取 AI 配置失败'));
+      return configRef.current;
+    } finally {
+      setIsLoadingConfig(false);
+    }
+  }, [isTauri]);
+
+  const refreshStatus = useCallback(async (): Promise<AiModuleStatus | null> => {
+    if (!isTauri) {
+      return null;
+    }
+    setIsLoadingStatus(true);
+    try {
+      const next = await invoke<AiModuleStatus>('ai_get_status');
+      setStatus(next);
+      return next;
+    } catch (err) {
+      setError(toErrorMessage(err, '读取 AI 状态失败'));
+      return null;
+    } finally {
+      setIsLoadingStatus(false);
+    }
+  }, [isTauri]);
+
+  const updateConfig = useCallback(
+    async (patch: Partial<AiConfig>): Promise<AiConfig> => {
+      const merged: AiConfig = {
+        ...configRef.current,
+        ...patch,
+      };
+      if (!isTauri) {
+        writePersistedEnabledFlag(merged.enabled);
+        setConfig(merged);
+        configRef.current = merged;
+        if (!merged.enabled) {
+          setDownloadProgress(null);
+          setIndexProgress(null);
+          setSearchResponse(null);
+          setStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  enabled: false,
+                  runtime_mode: 'stopped',
+                  is_downloading: false,
+                  is_indexing: false,
+                  is_paused: false,
+                }
+              : prev,
+          );
+        }
+        return merged;
+      }
+
+      setError(null);
+      try {
+        const saved = await invoke<AiConfig>('ai_set_config', { config: merged });
+        writePersistedEnabledFlag(saved.enabled);
+        setConfig(saved);
+        configRef.current = saved;
+        if (!saved.enabled) {
+          setDownloadProgress(null);
+          setIndexProgress(null);
+          setSearchResponse(null);
+          setStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  enabled: false,
+                  runtime_mode: 'stopped',
+                  is_downloading: false,
+                  is_indexing: false,
+                  is_paused: false,
+                }
+              : prev,
+          );
+        } else {
+          void refreshStatus();
+        }
+        return saved;
+      } catch (err) {
+        setError(toErrorMessage(err, '保存 AI 配置失败'));
+        throw err;
+      }
+    },
+    [isTauri, refreshStatus],
+  );
+
+  const setEnabled = useCallback(
+    async (enabled: boolean): Promise<AiConfig> => updateConfig({ enabled }),
+    [updateConfig],
+  );
+
+  // Zero-overhead invariant:
+  // When localStorage flag is false (default OFF), NEVER call listen(), NEVER poll status,
+  // and NEVER invoke ai_get_status(). Only sync config & attach listeners when enabled === true.
+  useEffect(() => {
+    if (!isTauri || !config.enabled) {
+      return;
+    }
+
+    let cancelled = false;
+    const unlisteners: UnlistenFn[] = [];
+
+    void refreshConfig();
+    void refreshStatus();
+
+    const setupListeners = async () => {
+      try {
+        const unlistenDownload = await listen<AiDownloadProgress>(
+          AI_EVENTS.downloadProgress,
+          (event) => {
+            if (cancelled) return;
+            const payload = event.payload;
+            setDownloadProgress(payload);
+            if (payload.error) {
+              setError(payload.error);
+            }
+            if (payload.done || payload.error) {
+              void refreshStatus();
+            }
+          },
+        );
+        if (cancelled) {
+          unlistenDownload();
+        } else {
+          unlisteners.push(unlistenDownload);
+        }
+
+        const unlistenIndex = await listen<AiIndexProgress>(
+          AI_EVENTS.indexProgress,
+          (event) => {
+            if (cancelled) return;
+            const payload = event.payload;
+            setIndexProgress(payload);
+            if (payload.error) {
+              setError(payload.error);
+            }
+            if (!payload.is_indexing) {
+              void refreshStatus();
+            }
+          },
+        );
+        if (cancelled) {
+          unlistenIndex();
+        } else {
+          unlisteners.push(unlistenIndex);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(toErrorMessage(err, '监听 AI 后台进度失败'));
+        }
+      }
+    };
+
+    void setupListeners();
+
+    return () => {
+      cancelled = true;
+      for (const unlisten of unlisteners) {
+        try {
+          unlisten();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+    };
+  }, [config.enabled, isTauri, refreshConfig, refreshStatus]);
+
+  // Poll status ONLY while enabled AND actively downloading/indexing.
+  const shouldPollStatus =
+    isTauri &&
+    config.enabled &&
+    Boolean(status?.is_downloading || status?.is_indexing || indexProgress?.is_indexing);
+
+  useEffect(() => {
+    if (!shouldPollStatus) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refreshStatus();
+    }, STATUS_POLL_INTERVAL_MS);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [refreshStatus, shouldPollStatus]);
+
+  const downloadModels = useCallback(
+    async (opts?: { mirror?: ModelMirror; includeMedia?: boolean }): Promise<void> => {
+      if (!isTauri) {
+        return;
+      }
+      setError(null);
+      const mirror = opts?.mirror ?? configRef.current.mirror;
+      const includeMedia = opts?.includeMedia ?? true;
+      try {
+        await invoke('ai_download_models', { mirror, includeMedia });
+        await refreshStatus();
+      } catch (err) {
+        setError(toErrorMessage(err, '启动模型下载失败'));
+      }
+    },
+    [isTauri, refreshStatus],
+  );
+
+  const cancelDownload = useCallback(async (): Promise<void> => {
+    if (!isTauri) return;
+    try {
+      await invoke('ai_cancel_download');
+      await refreshStatus();
+    } catch (err) {
+      setError(toErrorMessage(err, '取消下载失败'));
+    }
+  }, [isTauri, refreshStatus]);
+
+  const deleteModels = useCallback(async (): Promise<void> => {
+    if (!isTauri) return;
+    setError(null);
+    try {
+      await invoke('ai_delete_models');
+      setDownloadProgress(null);
+      await refreshStatus();
+    } catch (err) {
+      setError(toErrorMessage(err, '删除模型失败'));
+    }
+  }, [isTauri, refreshStatus]);
+
+  const pickFolders = useCallback(async (): Promise<string[]> => {
+    if (!isTauri) return [];
+    setError(null);
+    try {
+      const picked = await invoke<string[]>('ai_pick_folders');
+      return Array.isArray(picked) ? picked.filter((p) => p.trim().length > 0) : [];
+    } catch (err) {
+      setError(toErrorMessage(err, '选择文件夹失败'));
+      return [];
+    }
+  }, [isTauri]);
+
+  const addIndexedFolders = useCallback(
+    async (folders: string[]): Promise<AiConfig> => {
+      const current = configRef.current.indexed_folders;
+      const next = [...current];
+      for (const folder of folders) {
+        const trimmed = folder.trim();
+        if (trimmed && !next.includes(trimmed)) {
+          next.push(trimmed);
+        }
+      }
+      if (next.length === current.length) {
+        return configRef.current;
+      }
+      return updateConfig({ indexed_folders: next });
+    },
+    [updateConfig],
+  );
+
+  const removeIndexedFolder = useCallback(
+    async (folder: string): Promise<AiConfig> => {
+      const next = configRef.current.indexed_folders.filter((item) => item !== folder);
+      return updateConfig({ indexed_folders: next });
+    },
+    [updateConfig],
+  );
+
+  const addCodeFolders = useCallback(
+    async (folders: string[]): Promise<AiConfig> => {
+      const current = configRef.current.code_folders;
+      const next = [...current];
+      for (const folder of folders) {
+        const trimmed = folder.trim();
+        if (trimmed && !next.includes(trimmed)) {
+          next.push(trimmed);
+        }
+      }
+      if (next.length === current.length) {
+        return configRef.current;
+      }
+      return updateConfig({ code_folders: next });
+    },
+    [updateConfig],
+  );
+
+  const removeCodeFolder = useCallback(
+    async (folder: string): Promise<AiConfig> => {
+      const next = configRef.current.code_folders.filter((item) => item !== folder);
+      return updateConfig({ code_folders: next });
+    },
+    [updateConfig],
+  );
+
+  const startIndex = useCallback(
+    async (opts?: { folders?: string[]; forceReindex?: boolean }): Promise<void> => {
+      if (!isTauri) return;
+      setError(null);
+      try {
+        await invoke('ai_start_index', {
+          folders: opts?.folders,
+          forceReindex: opts?.forceReindex ?? false,
+        });
+        await refreshStatus();
+      } catch (err) {
+        setError(toErrorMessage(err, '启动 AI 索引失败'));
+      }
+    },
+    [isTauri, refreshStatus],
+  );
+
+  const pauseIndex = useCallback(async (): Promise<void> => {
+    if (!isTauri) return;
+    try {
+      await invoke('ai_pause_index');
+      await refreshStatus();
+    } catch (err) {
+      setError(toErrorMessage(err, '暂停索引失败'));
+    }
+  }, [isTauri, refreshStatus]);
+
+  const resumeIndex = useCallback(async (): Promise<void> => {
+    if (!isTauri) return;
+    try {
+      await invoke('ai_resume_index');
+      await refreshStatus();
+    } catch (err) {
+      setError(toErrorMessage(err, '恢复索引失败'));
+    }
+  }, [isTauri, refreshStatus]);
+
+  const cancelIndex = useCallback(async (): Promise<void> => {
+    if (!isTauri) return;
+    try {
+      await invoke('ai_cancel_index');
+      await refreshStatus();
+    } catch (err) {
+      setError(toErrorMessage(err, '取消索引失败'));
+    }
+  }, [isTauri, refreshStatus]);
+
+  const clearIndex = useCallback(async (): Promise<void> => {
+    if (!isTauri) return;
+    setError(null);
+    try {
+      await invoke('ai_clear_index');
+      setIndexProgress(null);
+      setSearchResponse(null);
+      await refreshStatus();
+    } catch (err) {
+      setError(toErrorMessage(err, '清空 AI 索引失败'));
+    }
+  }, [isTauri, refreshStatus]);
+
+  const runSearch = useCallback(
+    async (
+      req: Partial<AiSearchRequest> & { query?: string },
+    ): Promise<AiSearchResponse | null> => {
+      if (!isTauri) return null;
+      const fullRequest = createEmptyAiSearchRequest({
+        ...req,
+        mrl_dim: req.mrl_dim ?? configRef.current.mrl_dim,
+      });
+      setIsSearching(true);
+      setError(null);
+      try {
+        const res = await invoke<AiSearchResponse>('ai_search', { request: fullRequest });
+        setSearchResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, 'AI 语义搜索失败'));
+        return null;
+      } finally {
+        setIsSearching(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const findSimilar = useCallback(
+    async (
+      path: string,
+      opts?: { colorHex?: string | null; limit?: number },
+    ): Promise<AiSearchResponse | null> => {
+      if (!isTauri) return null;
+      setIsSearching(true);
+      setError(null);
+      try {
+        const res = await invoke<AiSearchResponse>('ai_find_similar', {
+          path,
+          colorHex: opts?.colorHex ?? null,
+          limit: opts?.limit,
+        });
+        setSearchResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, '查找相似款失败'));
+        return null;
+      } finally {
+        setIsSearching(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const searchByImageFile = useCallback(
+    async (
+      file: File,
+      opts?: {
+        colorHex?: string | null;
+        colorTolerance?: number | null;
+        modalities?: FileModality[];
+        limit?: number;
+      },
+    ): Promise<AiSearchResponse | null> => {
+      if (!isTauri) return null;
+      setIsSearching(true);
+      setError(null);
+      try {
+        const base64 = await fileToBase64(file);
+        const req = createEmptyAiSearchRequest({
+          query: '',
+          query_image_base64: base64,
+          color_hex: opts?.colorHex ?? null,
+          color_tolerance: opts?.colorTolerance ?? null,
+          modalities: opts?.modalities ?? ['image'],
+          mrl_dim: configRef.current.mrl_dim,
+          limit: opts?.limit ?? 60,
+        });
+        const res = await invoke<AiSearchResponse>('ai_search', { request: req });
+        setSearchResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, '以图搜图失败'));
+        return null;
+      } finally {
+        setIsSearching(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const searchClipboardImage = useCallback(
+    async (opts?: {
+      limit?: number;
+      colorHex?: string | null;
+    }): Promise<AiSearchResponse | null> => {
+      if (!isTauri) return null;
+      setIsSearching(true);
+      setError(null);
+      try {
+        const res = await invoke<AiSearchResponse>('ai_search_clipboard_image', {
+          limit: opts?.limit,
+          colorHex: opts?.colorHex ?? null,
+        });
+        setSearchResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, '读取剪贴板图片搜索失败'));
+        return null;
+      } finally {
+        setIsSearching(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const openHit = useCallback(
+    async (hit: Pick<AiSearchHit, 'path' | 'loc' | 'modality'>): Promise<void> => {
+      if (!isTauri) return;
+      try {
+        await invoke('ai_open_hit', {
+          path: hit.path,
+          loc: hit.loc ?? null,
+          modality: hit.modality,
+        });
+      } catch (err) {
+        setError(toErrorMessage(err, '打开文件失败'));
+      }
+    },
+    [isTauri],
+  );
+
+  return {
+    config,
+    status,
+    downloadProgress,
+    indexProgress,
+    searchResponse,
+    isSearching,
+    isLoadingConfig,
+    isLoadingStatus,
+    error,
+    isTauri,
+    clearError,
+    refreshConfig,
+    updateConfig,
+    setEnabled,
+    refreshStatus,
+    downloadModels,
+    cancelDownload,
+    deleteModels,
+    pickFolders,
+    addIndexedFolders,
+    removeIndexedFolder,
+    addCodeFolders,
+    removeCodeFolder,
+    startIndex,
+    pauseIndex,
+    resumeIndex,
+    cancelIndex,
+    clearIndex,
+    runSearch,
+    findSimilar,
+    searchByImageFile,
+    searchClipboardImage,
+    openHit,
+  };
+}
