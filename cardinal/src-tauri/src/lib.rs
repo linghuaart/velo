@@ -12,9 +12,9 @@ mod window_controls;
 
 use ai_bridge::{
     AiModuleState, ai_cancel_download, ai_cancel_index, ai_clear_index, ai_delete_models,
-    ai_download_models, ai_find_similar, ai_get_config, ai_get_status, ai_open_hit,
-    ai_pause_index, ai_pick_folders, ai_resume_index, ai_search, ai_search_clipboard_image,
-    ai_set_config, ai_start_index,
+    ai_download_models, ai_find_similar, ai_get_config, ai_get_status, ai_import_models,
+    ai_open_hit, ai_open_models_dir, ai_pause_index, ai_pick_folders, ai_resume_index, ai_search,
+    ai_search_clipboard_image, ai_set_config, ai_start_index,
 };
 use anyhow::Result;
 use background::{
@@ -189,6 +189,8 @@ pub fn run() -> Result<()> {
             ai_download_models,
             ai_cancel_download,
             ai_delete_models,
+            ai_import_models,
+            ai_open_models_dir,
             ai_pick_folders,
             ai_start_index,
             ai_pause_index,

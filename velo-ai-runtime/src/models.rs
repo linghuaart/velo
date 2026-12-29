@@ -44,8 +44,10 @@ pub const MMPROJ_SHA256: &str = "c4a8a52691ecef40618438928bdf9e68379b854e24166f2
 
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const PER_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_AUTO_RETRIES: usize = 10;
 
 /// Download mirror source for pinned HuggingFace artifacts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -313,6 +315,144 @@ pub fn delete_models(dir: &Path) -> Result<u64> {
     Ok(reclaimed)
 }
 
+/// Result of importing user-downloaded `.gguf` files into the local model directory.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImportModelsReport {
+    pub imported_text: bool,
+    pub imported_media: bool,
+    pub imported_files: Vec<String>,
+    pub errors: Vec<String>,
+    pub inspection: ModelInspection,
+}
+
+/// Imports user-downloaded `.gguf` files into `dir` after matching exact byte size and
+/// verifying SHA-256 against the pinned Q8_0 model specs.
+///
+/// Works even if a browser/download manager renamed the file (e.g. `embeddinggemma-2-Q8_0 (1).gguf`).
+/// Uses hard links on the same volume for instant zero-copy import, falling back to an atomic copy.
+pub fn import_model_files(dir: &Path, source_paths: &[PathBuf]) -> Result<ImportModelsReport> {
+    import_model_files_with_specs(dir, source_paths, &[TEXT_MODEL_SPEC, MMPROJ_SPEC])
+}
+
+/// Spec-parameterized helper for [`import_model_files`] (also used by unit tests).
+pub fn import_model_files_with_specs(
+    dir: &Path,
+    source_paths: &[PathBuf],
+    specs: &[ModelSpec],
+) -> Result<ImportModelsReport> {
+    fs::create_dir_all(dir)
+        .with_context(|| format!("failed to create model directory {}", dir.display()))?;
+
+    let mut report = ImportModelsReport::default();
+
+    for src in source_paths {
+        let display_name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("<unknown>")
+            .to_string();
+
+        let meta = match fs::metadata(src) {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => {
+                report
+                    .errors
+                    .push(format!("{display_name} 不是普通文件，已跳过"));
+                continue;
+            }
+            Err(err) => {
+                report
+                    .errors
+                    .push(format!("无法读取 {display_name}: {err}"));
+                continue;
+            }
+        };
+
+        let len = meta.len();
+        let Some(spec) = specs.iter().find(|s| s.expected_bytes == len).copied() else {
+            let lower = display_name.to_ascii_lowercase();
+            let hint_spec = specs.iter().find(|s| {
+                let base = s
+                    .filename
+                    .trim_end_matches(".gguf")
+                    .to_ascii_lowercase();
+                lower.contains(&base) || (s.is_multimodal && lower.contains("mmproj"))
+            });
+            if let Some(expected) = hint_spec {
+                report.errors.push(format!(
+                    "{display_name} 大小不匹配（当前 {len} 字节，期望 {} 字节），可能未下载完整",
+                    expected.expected_bytes
+                ));
+            } else {
+                report.errors.push(format!(
+                    "未识别的模型文件：{display_name}（当前 {len} 字节；请导入 embeddinggemma-2-Q8_0.gguf 或 mmproj-embeddinggemma-2-Q8_0.gguf）"
+                ));
+            }
+            continue;
+        };
+
+        let actual_sha = match sha256_file(src) {
+            Ok(digest) => digest,
+            Err(err) => {
+                report
+                    .errors
+                    .push(format!("校验 {display_name} 失败: {err}"));
+                continue;
+            }
+        };
+
+        if actual_sha != spec.expected_sha256 {
+            report.errors.push(format!(
+                "{display_name} SHA-256 校验失败（文件可能已损坏或版本不匹配，请重新下载）"
+            ));
+            continue;
+        }
+
+        let dest = dir.join(spec.filename);
+        let already_in_place = match (fs::canonicalize(src), fs::canonicalize(&dest)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+
+        if !already_in_place {
+            let stage_path = dir.join(format!("{}.import.tmp", spec.filename));
+            let _ = fs::remove_file(&stage_path);
+
+            // Try zero-copy hard link first (instant on the same APFS volume), then fall back to atomic copy.
+            let install_res = if fs::hard_link(src, &stage_path).is_ok() {
+                fs::rename(&stage_path, &dest)
+            } else {
+                fs::copy(src, &stage_path).and_then(|_| fs::rename(&stage_path, &dest))
+            };
+
+            if let Err(err) = install_res {
+                let _ = fs::remove_file(&stage_path);
+                report
+                    .errors
+                    .push(format!("写入 {} 失败: {err}", spec.filename));
+                continue;
+            }
+        }
+
+        let _ = fs::remove_file(part_path(dir, spec.filename));
+        if spec.is_multimodal {
+            report.imported_media = true;
+        } else {
+            report.imported_text = true;
+        }
+        report.imported_files.push(spec.filename.to_string());
+        info!(
+            source = %src.display(),
+            dest = %dest.display(),
+            bytes = spec.expected_bytes,
+            "verified and imported local AI model artifact"
+        );
+    }
+
+    report.inspection = inspect_models(dir);
+    Ok(report)
+}
+
 /// Downloads the pinned EmbeddingGemma 2 Q8_0 model(s) from the chosen mirror into `dir`.
 ///
 /// If a valid copy already exists in the local HuggingFace Hub cache, it is verified by SHA-256
@@ -446,9 +586,14 @@ where
     fs::create_dir_all(dir)
         .with_context(|| format!("failed to create model directory {}", dir.display()))?;
 
+    // IMPORTANT: `timeout_recv_body` caps the ENTIRE transfer duration (which kills slow 555 MB
+    // downloads at 60s). Use `timeout_recv_response` for headers and `timeout_per_read` for idle
+    // stall detection, leaving total body duration unbounded.
     let agent: Agent = Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_recv_body(Some(READ_TIMEOUT))
+        .timeout_recv_response(Some(RESPONSE_HEADER_TIMEOUT))
+        .timeout_per_read(Some(PER_READ_TIMEOUT))
+        .timeout_recv_body(None)
         .http_status_as_error(false)
         .build()
         .into();
@@ -548,6 +693,7 @@ where
     F: FnMut(DownloadProgress),
 {
     let mut attempt_reset = false;
+    let mut consecutive_failures: usize = 0;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -573,9 +719,38 @@ where
                 req = req.header("Range", format!("bytes={existing}-"));
             }
 
-            let response = req
-                .call()
-                .with_context(|| format!("HTTP request failed for {url}"))?;
+            let response = match req.call() {
+                Ok(resp) => resp,
+                Err(err) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures <= MAX_AUTO_RETRIES {
+                        warn!(
+                            file = spec.filename,
+                            retry = consecutive_failures,
+                            max = MAX_AUTO_RETRIES,
+                            error = %err,
+                            "HTTP request interrupted; auto-retrying with Range resume"
+                        );
+                        if !sleep_for_retry(
+                            spec,
+                            existing,
+                            completed_overall,
+                            overall_total,
+                            consecutive_failures,
+                            cancel,
+                            on_progress,
+                        ) {
+                            return Err(ModelError::Cancelled.into());
+                        }
+                        continue;
+                    }
+                    return Err(err).with_context(|| {
+                        format!(
+                            "HTTP request failed for {url} after {MAX_AUTO_RETRIES} retries"
+                        )
+                    });
+                }
+            };
             let status = response.status().as_u16();
 
             if status == 416 && existing > 0 && !attempt_reset {
@@ -583,6 +758,31 @@ where
                 let _ = fs::remove_file(tmp_path);
                 attempt_reset = true;
                 continue;
+            }
+
+            if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) {
+                consecutive_failures += 1;
+                if consecutive_failures <= MAX_AUTO_RETRIES {
+                    warn!(
+                        file = spec.filename,
+                        status,
+                        retry = consecutive_failures,
+                        "transient HTTP status; auto-retrying with Range resume"
+                    );
+                    if !sleep_for_retry(
+                        spec,
+                        existing,
+                        completed_overall,
+                        overall_total,
+                        consecutive_failures,
+                        cancel,
+                        on_progress,
+                    ) {
+                        return Err(ModelError::Cancelled.into());
+                    }
+                    continue;
+                }
+                bail!("unexpected HTTP status {status} downloading {}", spec.filename);
             }
 
             let (mut file, mut downloaded) = match (status, existing) {
@@ -624,6 +824,7 @@ where
             let mut last_emit = Instant::now() - PROGRESS_EMIT_INTERVAL;
             let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
             let mut body_reader = response.into_body().into_reader();
+            let mut stream_err: Option<std::io::Error> = None;
 
             on_progress(DownloadProgress {
                 file_name: spec.filename.to_string(),
@@ -643,42 +844,91 @@ where
                     return Err(ModelError::Cancelled.into());
                 }
 
-                let n = body_reader
-                    .read(&mut buf)
-                    .with_context(|| format!("stream read failed for {}", spec.filename))?;
-                if n == 0 {
-                    break;
-                }
+                match body_reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        file.write_all(&buf[..n])
+                            .with_context(|| format!("write failed for {}", tmp_path.display()))?;
+                        downloaded = downloaded.saturating_add(n as u64);
 
-                file.write_all(&buf[..n])
-                    .with_context(|| format!("write failed for {}", tmp_path.display()))?;
-                downloaded = downloaded.saturating_add(n as u64);
-
-                let now = Instant::now();
-                if now.duration_since(last_emit) >= PROGRESS_EMIT_INTERVAL
-                    || downloaded >= spec.expected_bytes
-                {
-                    let elapsed = now.duration_since(start_instant).as_secs_f64().max(0.001);
-                    let speed = (downloaded.saturating_sub(start_bytes) as f64 / elapsed) as u64;
-                    on_progress(DownloadProgress {
-                        file_name: spec.filename.to_string(),
-                        downloaded_bytes: downloaded,
-                        total_bytes: spec.expected_bytes,
-                        overall_downloaded: completed_overall.saturating_add(downloaded),
-                        overall_total,
-                        speed_bps: speed,
-                        stage: "downloading".to_string(),
-                        done: false,
-                        error: None,
-                    });
-                    last_emit = now;
+                        let now = Instant::now();
+                        if now.duration_since(last_emit) >= PROGRESS_EMIT_INTERVAL
+                            || downloaded >= spec.expected_bytes
+                        {
+                            let elapsed = now.duration_since(start_instant).as_secs_f64().max(0.001);
+                            let speed = (downloaded.saturating_sub(start_bytes) as f64 / elapsed) as u64;
+                            on_progress(DownloadProgress {
+                                file_name: spec.filename.to_string(),
+                                downloaded_bytes: downloaded,
+                                total_bytes: spec.expected_bytes,
+                                overall_downloaded: completed_overall.saturating_add(downloaded),
+                                overall_total,
+                                speed_bps: speed,
+                                stage: "downloading".to_string(),
+                                done: false,
+                                error: None,
+                            });
+                            last_emit = now;
+                        }
+                    }
+                    Err(err) => {
+                        stream_err = Some(err);
+                        break;
+                    }
                 }
             }
 
             file.flush()?;
             file.sync_all()?;
 
-            if downloaded != spec.expected_bytes {
+            if downloaded < spec.expected_bytes {
+                let made_progress = downloaded > existing;
+                if made_progress {
+                    consecutive_failures = 1;
+                } else {
+                    consecutive_failures += 1;
+                }
+
+                if consecutive_failures <= MAX_AUTO_RETRIES {
+                    warn!(
+                        file = spec.filename,
+                        downloaded,
+                        expected = spec.expected_bytes,
+                        retry = consecutive_failures,
+                        stream_err = ?stream_err,
+                        "download interrupted before EOF; auto-resuming via HTTP Range"
+                    );
+                    if !sleep_for_retry(
+                        spec,
+                        downloaded,
+                        completed_overall,
+                        overall_total,
+                        consecutive_failures,
+                        cancel,
+                        on_progress,
+                    ) {
+                        return Err(ModelError::Cancelled.into());
+                    }
+                    continue;
+                }
+
+                if let Some(err) = stream_err {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "stream read failed for {} after {MAX_AUTO_RETRIES} retries",
+                            spec.filename
+                        )
+                    });
+                }
+                return Err(ModelError::SizeMismatch {
+                    file: spec.filename.to_string(),
+                    expected: spec.expected_bytes,
+                    actual: downloaded,
+                }
+                .into());
+            }
+
+            if downloaded > spec.expected_bytes {
                 return Err(ModelError::SizeMismatch {
                     file: spec.filename.to_string(),
                     expected: spec.expected_bytes,
@@ -725,6 +975,43 @@ where
         info!(file = spec.filename, bytes = spec.expected_bytes, "model verified and installed");
         return Ok(());
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sleep_for_retry<F: FnMut(DownloadProgress)>(
+    spec: &ModelSpec,
+    downloaded: u64,
+    completed_overall: u64,
+    overall_total: u64,
+    retry: usize,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> bool {
+    on_progress(DownloadProgress {
+        file_name: spec.filename.to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes: spec.expected_bytes,
+        overall_downloaded: completed_overall.saturating_add(downloaded),
+        overall_total,
+        speed_bps: 0,
+        stage: format!("retrying ({retry}/{MAX_AUTO_RETRIES})"),
+        done: false,
+        error: None,
+    });
+
+    #[cfg(test)]
+    let delay_ms: u64 = 50;
+    #[cfg(not(test))]
+    let delay_ms: u64 = (1000u64 << retry.saturating_sub(1).min(3)).min(8000);
+
+    let deadline = Instant::now() + Duration::from_millis(delay_ms);
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !cancel.load(Ordering::Relaxed)
 }
 
 fn emit_cancelled<F: FnMut(DownloadProgress)>(
@@ -1008,5 +1295,145 @@ mod tests {
         assert_eq!(delete_models(model_dir.path()).unwrap(), 96);
         assert!(!model_dir.path().join(TEXT_MODEL_FILENAME).exists());
         assert!(!part_path(model_dir.path(), MMPROJ_FILENAME).exists());
+    }
+
+    #[test]
+    fn auto_retry_resumes_after_mid_stream_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..98_304u32).map(|i| (i % 199) as u8).collect();
+        let expected_sha = Box::leak(sha256_bytes(&data).into_boxed_str());
+        let spec = ModelSpec {
+            filename: "flaky-Q8_0.gguf",
+            expected_bytes: data.len() as u64,
+            expected_sha256: expected_sha,
+            is_multimodal: false,
+        };
+
+        // Flaky server that drops the TCP connection after 32 KiB on the first request,
+        // then honors HTTP Range on the second request.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = data.clone();
+        let server = thread::spawn(move || {
+            for attempt in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = StdBufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let mut range_start: usize = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("range:") {
+                        if let Some(spec) = rest.trim().strip_prefix("bytes=") {
+                            range_start = spec
+                                .split('-')
+                                .next()
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                }
+
+                if attempt == 0 {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&payload[..32_768]);
+                    let _ = stream.flush();
+                    // Abruptly close socket mid-stream!
+                } else {
+                    let end = payload.len() - 1;
+                    let slice = &payload[range_start..];
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range_start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len(),
+                        slice.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(slice);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let mut stages = Vec::new();
+        download_specs_from_base(
+            dir.path(),
+            &format!("http://{addr}"),
+            &[spec],
+            Arc::new(AtomicBool::new(false)),
+            |p| stages.push(p.stage),
+        )
+        .expect("auto-retry should seamlessly recover via Range resume");
+
+        let _ = server.join();
+        assert_eq!(fs::read(dir.path().join(spec.filename)).unwrap(), data);
+        assert!(stages.iter().any(|s| s.starts_with("retrying")));
+    }
+
+    #[test]
+    fn import_model_files_matches_renamed_and_rejects_corrupt() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dest_dir = tempfile::tempdir().unwrap();
+
+        let text_bytes = vec![0x11u8; 2048];
+        let media_bytes = vec![0x22u8; 4096];
+        let bad_bytes = vec![0x33u8; 2048];
+        let short_bytes = vec![0x11u8; 1024];
+
+        let text_sha = Box::leak(sha256_bytes(&text_bytes).into_boxed_str());
+        let media_sha = Box::leak(sha256_bytes(&media_bytes).into_boxed_str());
+        let specs = [
+            ModelSpec {
+                filename: TEXT_MODEL_FILENAME,
+                expected_bytes: text_bytes.len() as u64,
+                expected_sha256: text_sha,
+                is_multimodal: false,
+            },
+            ModelSpec {
+                filename: MMPROJ_FILENAME,
+                expected_bytes: media_bytes.len() as u64,
+                expected_sha256: media_sha,
+                is_multimodal: true,
+            },
+        ];
+
+        // Renamed by browser download manager!
+        let renamed_text = src_dir.path().join("embeddinggemma-2-Q8_0 (1).gguf");
+        let renamed_media = src_dir.path().join("mmproj-embeddinggemma-2-Q8_0 (copy).gguf");
+        let corrupt = src_dir.path().join("corrupt.gguf");
+        let incomplete = src_dir.path().join("embeddinggemma-2-Q8_0.gguf.partial");
+        fs::write(&renamed_text, &text_bytes).unwrap();
+        fs::write(&renamed_media, &media_bytes).unwrap();
+        fs::write(&corrupt, &bad_bytes).unwrap();
+        fs::write(&incomplete, &short_bytes).unwrap();
+
+        let report = import_model_files_with_specs(
+            dest_dir.path(),
+            &[renamed_text, renamed_media, corrupt, incomplete],
+            &specs,
+        )
+        .unwrap();
+
+        assert!(report.imported_text);
+        assert!(report.imported_media);
+        assert_eq!(report.imported_files.len(), 2);
+        assert_eq!(report.errors.len(), 2);
+        assert_eq!(
+            fs::read(dest_dir.path().join(TEXT_MODEL_FILENAME)).unwrap(),
+            text_bytes
+        );
+        assert_eq!(
+            fs::read(dest_dir.path().join(MMPROJ_FILENAME)).unwrap(),
+            media_bytes
+        );
     }
 }

@@ -8,6 +8,7 @@ import {
   createEmptyAiSearchRequest,
   type AiConfig,
   type AiDownloadProgress,
+  type AiImportModelsResult,
   type AiIndexProgress,
   type AiModuleStatus,
   type AiSearchHit,
@@ -102,6 +103,8 @@ export type UseAiModuleResult = {
   downloadModels: (options?: { mirror?: ModelMirror; includeMedia?: boolean }) => Promise<void>;
   cancelDownload: () => Promise<void>;
   deleteModels: () => Promise<void>;
+  importModels: () => Promise<AiImportModelsResult | null>;
+  openModelsDir: () => Promise<string | null>;
   pickFolders: () => Promise<string[]>;
   addIndexedFolders: (folders: string[]) => Promise<AiConfig>;
   removeIndexedFolder: (folder: string) => Promise<AiConfig>;
@@ -394,6 +397,35 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
     }
   }, [isTauri, refreshStatus]);
 
+  const importModels = useCallback(async (): Promise<AiImportModelsResult | null> => {
+    if (!isTauri) return null;
+    setError(null);
+    try {
+      const result = await invoke<AiImportModelsResult>('ai_import_models');
+      if (!result.cancelled) {
+        if (result.errors.length > 0 && result.imported_files.length === 0) {
+          setError(result.errors.join('；'));
+        }
+        await refreshStatus();
+      }
+      return result;
+    } catch (err) {
+      setError(toErrorMessage(err, '导入本地模型失败'));
+      return null;
+    }
+  }, [isTauri, refreshStatus]);
+
+  const openModelsDir = useCallback(async (): Promise<string | null> => {
+    if (!isTauri) return null;
+    setError(null);
+    try {
+      return await invoke<string>('ai_open_models_dir');
+    } catch (err) {
+      setError(toErrorMessage(err, '打开模型目录失败'));
+      return null;
+    }
+  }, [isTauri]);
+
   const pickFolders = useCallback(async (): Promise<string[]> => {
     if (!isTauri) return [];
     setError(null);
@@ -666,6 +698,8 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
     downloadModels,
     cancelDownload,
     deleteModels,
+    importModels,
+    openModelsDir,
     pickFolders,
     addIndexedFolders,
     removeIndexedFolder,

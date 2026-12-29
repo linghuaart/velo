@@ -26,9 +26,10 @@ pub use media_tools::{
     extract_pdf_pages_with_options, extract_video_keyframes,
 };
 pub use models::{
-    DownloadProgress, HF_REPO_ID, HF_REVISION, MMPROJ_BYTES, MMPROJ_FILENAME, MMPROJ_SHA256,
-    MMPROJ_SPEC, ModelInspection, ModelMirror, ModelSpec, TEXT_MODEL_BYTES, TEXT_MODEL_FILENAME,
-    TEXT_MODEL_SHA256, TEXT_MODEL_SPEC, delete_models, download_models, download_specs_from_base,
-    find_in_hf_cache, find_in_hf_cache_under, inspect_models, sha256_file,
+    DownloadProgress, HF_REPO_ID, HF_REVISION, ImportModelsReport, MMPROJ_BYTES, MMPROJ_FILENAME,
+    MMPROJ_SHA256, MMPROJ_SPEC, ModelInspection, ModelMirror, ModelSpec, TEXT_MODEL_BYTES,
+    TEXT_MODEL_FILENAME, TEXT_MODEL_SHA256, TEXT_MODEL_SPEC, delete_models, download_models,
+    download_specs_from_base, find_in_hf_cache, find_in_hf_cache_under, import_model_files,
+    import_model_files_with_specs, inspect_models, sha256_file,
 };
 pub use worker::{IndexProgressSnapshot, IndexWorkSink, IndexWorkerControl};

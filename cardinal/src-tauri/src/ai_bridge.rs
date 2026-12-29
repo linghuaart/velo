@@ -57,7 +57,8 @@ use velo_ai_runtime::{
         extract_image_ocr_text, extract_pdf_pages, extract_video_keyframes,
     },
     models::{
-        ModelMirror as RuntimeModelMirror, delete_models, download_models, inspect_models,
+        ModelMirror as RuntimeModelMirror, delete_models, download_models, import_model_files,
+        inspect_models,
     },
     worker::{IndexProgressSnapshot, IndexWorkSink, IndexWorkerControl},
 };
@@ -1430,6 +1431,119 @@ pub async fn ai_delete_models(state: State<'_, AiModuleState>) -> Result<(), Str
     })
     .await
     .map_err(|e| format!("Delete models task failed: {e}"))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiImportModelsResponse {
+    pub cancelled: bool,
+    pub imported_text: bool,
+    pub imported_media: bool,
+    pub imported_files: Vec<String>,
+    pub errors: Vec<String>,
+    pub models_dir: String,
+}
+
+#[tauri::command]
+pub async fn ai_import_models(
+    app_handle: AppHandle,
+    state: State<'_, AiModuleState>,
+) -> Result<AiImportModelsResponse, String> {
+    if state.0.is_downloading.load(Ordering::Acquire) {
+        return Err("正在下载模型，请先取消下载后再导入本地文件".to_string());
+    }
+    if state.0.is_indexing.load(Ordering::Acquire) {
+        return Err("正在建立索引，请先暂停或取消索引后再导入模型".to_string());
+    }
+
+    let (tx, rx) = bounded::<Result<Vec<PathBuf>, String>>(1);
+
+    app_handle
+        .run_on_main_thread(move || {
+            let result = objc2::rc::autoreleasepool(|_| {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return Err("Model file picker must run on the main thread".to_string());
+                };
+                let panel = NSOpenPanel::openPanel(mtm);
+                panel.setCanChooseDirectories(false);
+                panel.setCanChooseFiles(true);
+                panel.setAllowsMultipleSelection(true);
+                panel.setCanCreateDirectories(false);
+
+                if panel.runModal() == NSModalResponseOK {
+                    let urls = panel.URLs();
+                    let paths = urls
+                        .to_vec()
+                        .into_iter()
+                        .filter_map(|url| url.path().map(|p| PathBuf::from(p.to_string())))
+                        .collect::<Vec<_>>();
+                    Ok(paths)
+                } else {
+                    Ok(Vec::new())
+                }
+            });
+            let _ = tx.send(result);
+        })
+        .map_err(|e| format!("无法打开模型文件选择器: {e:?}"))?;
+
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|e| format!("等待文件选择结果失败: {e:?}"))?
+    })
+    .await
+    .map_err(|e| format!("文件选择任务异常: {e}"))??;
+
+    let models_dir = state.0.paths.models_dir.clone();
+    let models_dir_str = models_dir.to_string_lossy().to_string();
+
+    if picked.is_empty() {
+        return Ok(AiImportModelsResponse {
+            cancelled: true,
+            imported_text: false,
+            imported_media: false,
+            imported_files: Vec::new(),
+            errors: Vec::new(),
+            models_dir: models_dir_str,
+        });
+    }
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(active) = state_cloned.0.runtime.lock().as_mut() {
+            active.shutdown_llama();
+        }
+        let report = import_model_files(&models_dir, &picked)
+            .map_err(|e| format!("导入本地模型失败: {e}"))?;
+        Ok(AiImportModelsResponse {
+            cancelled: false,
+            imported_text: report.imported_text,
+            imported_media: report.imported_media,
+            imported_files: report.imported_files,
+            errors: report.errors,
+            models_dir: models_dir_str,
+        })
+    })
+    .await
+    .map_err(|e| format!("导入模型任务异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_open_models_dir(state: State<'_, AiModuleState>) -> Result<String, String> {
+    let models_dir = state.0.paths.models_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&models_dir)
+            .map_err(|e| format!("创建模型目录失败: {e}"))?;
+        let status = Command::new("open")
+            .arg("--")
+            .arg(&models_dir)
+            .status()
+            .map_err(|e| format!("打开模型目录失败: {e}"))?;
+        if !status.success() {
+            return Err(format!("open 退出码异常: {status}"));
+        }
+        Ok(models_dir.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("打开模型目录任务异常: {e}"))?
 }
 
 #[tauri::command]

@@ -2,17 +2,35 @@ import React, { useEffect, useState } from 'react';
 import {
   AI_BREW_INSTALL_COMMAND,
   AI_IDLE_UNLOAD_OPTIONS,
+  AI_MODEL_FILENAMES,
   AI_MODEL_SIZES,
+  AI_MODELS_DIR_DISPLAY,
   AI_MRL_DIMENSIONS,
+  buildAiCurlDownloadCommand,
+  buildAiModelDownloadUrl,
   type AiConfig,
   type AiDownloadProgress,
   type AiFolderIndexSummary,
+  type AiImportModelsResult,
   type AiIndexProgress,
   type AiModuleStatus,
   type ModelMirror,
   type MrlDimension,
 } from '../types/ai';
 import './AiModule.css';
+
+async function openExternalUrl(url: string): Promise<void> {
+  try {
+    const opener = await import('@tauri-apps/plugin-opener');
+    if (typeof opener.openUrl === 'function') {
+      await opener.openUrl(url);
+      return;
+    }
+  } catch {
+    // Fallback to browser window.open in non-Tauri environments.
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 export type AiSettingsSectionProps = {
   config: AiConfig;
@@ -30,6 +48,8 @@ export type AiSettingsSectionProps = {
   }) => Promise<void> | void;
   onCancelDownload: () => Promise<void> | void;
   onDeleteModels: () => Promise<void> | void;
+  onImportModels?: () => Promise<AiImportModelsResult | null> | void;
+  onOpenModelsDir?: () => Promise<string | null> | void;
   onPickFolders: () => Promise<string[]>;
   onStartIndex: (options?: {
     folders?: string[];
@@ -82,6 +102,8 @@ export function AiSettingsSection({
   onDownloadModels,
   onCancelDownload,
   onDeleteModels,
+  onImportModels,
+  onOpenModelsDir,
   onPickFolders,
   onStartIndex,
   onPauseIndex,
@@ -95,6 +117,9 @@ export function AiSettingsSection({
     config.custom_llama_path ?? '',
   );
   const [copiedBrew, setCopiedBrew] = useState<boolean>(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isImportingModels, setIsImportingModels] = useState<boolean>(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [confirmDeleteModels, setConfirmDeleteModels] = useState<boolean>(false);
   const [confirmClearIndex, setConfirmClearIndex] = useState<boolean>(false);
 
@@ -141,6 +166,43 @@ export function AiSettingsSection({
       setCopiedBrew(false);
     }
   };
+
+  const handleCopyText = async (key: string, text: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      setCopiedKey(null);
+    }
+  };
+
+  const handleImportModelsClick = async (): Promise<void> => {
+    if (!onImportModels || isImportingModels) return;
+    setIsImportingModels(true);
+    setImportNotice(null);
+    try {
+      const result = await onImportModels();
+      if (result && !result.cancelled) {
+        if (result.imported_files.length > 0) {
+          const summary = `已校验并导入 ${result.imported_files.join('、')}`;
+          setImportNotice(
+            result.errors.length > 0
+              ? `${summary}（另有 ${result.errors.length} 个文件未导入：${result.errors.join('；')}）`
+              : `${summary}，可直接开始建立索引。`,
+          );
+        }
+      }
+    } finally {
+      setIsImportingModels(false);
+    }
+  };
+
+  const textModelUrl = buildAiModelDownloadUrl(config.mirror, AI_MODEL_FILENAMES.text);
+  const mediaModelUrl = buildAiModelDownloadUrl(config.mirror, AI_MODEL_FILENAMES.media);
+  const curlDownloadCmd = buildAiCurlDownloadCommand(config.mirror, includeMedia);
 
   const handleCommitCustomLlamaPath = (): void => {
     const trimmed = customLlamaInput.trim();
@@ -398,8 +460,24 @@ export function AiSettingsSection({
                     </span>
                   </div>
                   <span className="velo-ai-model-card__meta">
-                    embeddinggemma-2-Q8_0.gguf · {AI_MODEL_SIZES.textLabel}
+                    {AI_MODEL_FILENAMES.text} · {AI_MODEL_SIZES.textLabel}
                   </span>
+                  <div className="velo-ai-model-card__links">
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--ghost velo-btn--xs"
+                      onClick={() => void openExternalUrl(textModelUrl)}
+                    >
+                      浏览器下载
+                    </button>
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--ghost velo-btn--xs"
+                      onClick={() => void handleCopyText('text-url', textModelUrl)}
+                    >
+                      {copiedKey === 'text-url' ? '已复制链接' : '复制直链'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="velo-ai-model-card">
@@ -414,10 +492,39 @@ export function AiSettingsSection({
                     </span>
                   </div>
                   <span className="velo-ai-model-card__meta">
-                    mmproj-embeddinggemma-2-Q8_0.gguf · {AI_MODEL_SIZES.mediaLabel}
+                    {AI_MODEL_FILENAMES.media} · {AI_MODEL_SIZES.mediaLabel}
                   </span>
+                  <div className="velo-ai-model-card__links">
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--ghost velo-btn--xs"
+                      onClick={() => void openExternalUrl(mediaModelUrl)}
+                    >
+                      浏览器下载
+                    </button>
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--ghost velo-btn--xs"
+                      onClick={() => void handleCopyText('media-url', mediaModelUrl)}
+                    >
+                      {copiedKey === 'media-url' ? '已复制链接' : '复制直链'}
+                    </button>
+                  </div>
                 </div>
               </div>
+
+              {importNotice ? (
+                <div className="velo-ai-success-note" role="status">
+                  <span>{importNotice}</span>
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--ghost velo-btn--xs"
+                    onClick={() => setImportNotice(null)}
+                  >
+                    关闭
+                  </button>
+                </div>
+              ) : null}
 
               {downloadProgress && !downloadProgress.done ? (
                 <div className="velo-ai-progress-wrap" data-testid="ai-download-progress">
@@ -454,6 +561,25 @@ export function AiSettingsSection({
                     >
                       {textReady && (!includeMedia || mediaReady) ? '校验 / 重新下载' : '一键下载模型'}
                     </button>
+                    {onImportModels ? (
+                      <button
+                        type="button"
+                        className="velo-btn velo-btn--secondary velo-btn--xs"
+                        disabled={isImportingModels}
+                        onClick={() => void handleImportModelsClick()}
+                      >
+                        {isImportingModels ? '校验并导入中…' : '导入本地模型 (.gguf)'}
+                      </button>
+                    ) : null}
+                    {onOpenModelsDir ? (
+                      <button
+                        type="button"
+                        className="velo-btn velo-btn--secondary velo-btn--xs"
+                        onClick={() => void onOpenModelsDir()}
+                      >
+                        打开模型目录
+                      </button>
+                    ) : null}
                     <label className="velo-ai-check-label">
                       <input
                         type="checkbox"
@@ -504,6 +630,29 @@ export function AiSettingsSection({
                   </div>
                 ) : null}
               </div>
+
+              <details className="velo-ai-manual-box">
+                <summary className="velo-ai-manual-box__summary">
+                  网络较慢或想用下载器？查看手动下载 &amp; 终端断点续传命令
+                </summary>
+                <div className="velo-ai-manual-box__body">
+                  <p className="velo-prefs-row__desc">
+                    用浏览器、Motrix、迅雷或终端下载完两个 <code>.gguf</code> 文件后，点击上方
+                    <strong>「导入本地模型 (.gguf)」</strong>（会自动按 SHA-256 校验识别，哪怕改名也能导入），或直接放入{' '}
+                    <code>{AI_MODELS_DIR_DISPLAY}</code> 后点重新检测。
+                  </p>
+                  <div className="velo-ai-code-box velo-ai-code-box--multiline">
+                    <code>{curlDownloadCmd}</code>
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--secondary velo-btn--xs"
+                      onClick={() => void handleCopyText('curl-cmd', curlDownloadCmd)}
+                    >
+                      {copiedKey === 'curl-cmd' ? '已复制命令' : '复制终端命令'}
+                    </button>
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
 

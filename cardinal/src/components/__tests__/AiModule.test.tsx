@@ -485,4 +485,59 @@ describe('AiSearchPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '列表' }));
     expect(screen.getByTestId('ai-results-list')).toBeInTheDocument();
   });
+
+  it('supports manual download links, local .gguf import, and opening models folder', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const onImportModels = vi.fn().mockResolvedValue({
+      cancelled: false,
+      imported_text: true,
+      imported_media: false,
+      imported_files: ['embeddinggemma-2-Q8_0.gguf'],
+      errors: [],
+      models_dir: '/Users/test/Library/Application Support/com.velo.search/ai/models',
+    });
+    const onOpenModelsDir = vi.fn().mockResolvedValue('/tmp/models');
+
+    render(
+      <AiSettingsSection
+        config={{ ...enabledConfig, mirror: 'hf_mirror' }}
+        status={{ ...readyStatus, text_model_ready: false, media_model_ready: false }}
+        downloadProgress={null}
+        indexProgress={null}
+        onToggleEnabled={vi.fn()}
+        onUpdateConfig={vi.fn()}
+        onDownloadModels={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDeleteModels={vi.fn()}
+        onImportModels={onImportModels}
+        onOpenModelsDir={onOpenModelsDir}
+        onPickFolders={vi.fn().mockResolvedValue([])}
+        onStartIndex={vi.fn()}
+        onPauseIndex={vi.fn()}
+        onResumeIndex={vi.fn()}
+        onCancelIndex={vi.fn()}
+        onClearIndex={vi.fn()}
+      />,
+    );
+
+    const copyBtns = screen.getAllByText('复制直链');
+    expect(copyBtns.length).toBe(2);
+    fireEvent.click(copyBtns[0]);
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining('https://hf-mirror.com/ggml-org/embeddinggemma-2-GGUF/resolve/'),
+    );
+
+    fireEvent.click(screen.getByText('打开模型目录'));
+    expect(onOpenModelsDir).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText('导入本地模型 (.gguf)'));
+    await waitFor(() => {
+      expect(onImportModels).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('status')).toHaveTextContent('embeddinggemma-2-Q8_0.gguf');
+    });
+  });
 });

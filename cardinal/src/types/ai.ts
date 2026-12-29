@@ -88,6 +88,15 @@ export type AiDownloadProgress = {
   error: string | null;
 };
 
+export type AiImportModelsResult = {
+  cancelled: boolean;
+  imported_text: boolean;
+  imported_media: boolean;
+  imported_files: string[];
+  errors: string[];
+  models_dir: string;
+};
+
 export type AiIndexProgress = {
   is_indexing: boolean;
   is_paused: boolean;
@@ -152,12 +161,42 @@ export const AI_EVENTS = {
   indexProgress: 'ai:index_progress',
 } as const;
 
+export const AI_MODEL_REPO = 'ggml-org/embeddinggemma-2-GGUF';
+export const AI_MODEL_REVISION = 'bfcd298762cc34d0357ece5ebdd31791a3a374d8';
+
+export const AI_MODEL_FILENAMES = {
+  text: 'embeddinggemma-2-Q8_0.gguf',
+  media: 'mmproj-embeddinggemma-2-Q8_0.gguf',
+} as const;
+
 export const AI_MODEL_SIZES = {
   textBytes: 309_855_456,
   mediaBytes: 554_821_024,
   textLabel: '310 MB',
   mediaLabel: '555 MB',
 } as const;
+
+export const AI_MODELS_DIR_DISPLAY = '~/Library/Application Support/com.velo.search/ai/models';
+
+export function buildAiModelDownloadUrl(mirror: ModelMirror, filename: string): string {
+  const origin = mirror === 'hf_mirror' ? 'https://hf-mirror.com' : 'https://huggingface.co';
+  return `${origin}/${AI_MODEL_REPO}/resolve/${AI_MODEL_REVISION}/${filename}`;
+}
+
+export function buildAiCurlDownloadCommand(mirror: ModelMirror, includeMedia = true): string {
+  const textUrl = buildAiModelDownloadUrl(mirror, AI_MODEL_FILENAMES.text);
+  const lines = [
+    `mkdir -p "${AI_MODELS_DIR_DISPLAY.replace('~', '$HOME')}"`,
+    `curl -L -C - --retry 20 --retry-delay 2 -o "${AI_MODELS_DIR_DISPLAY.replace('~', '$HOME')}/${AI_MODEL_FILENAMES.text}" "${textUrl}"`,
+  ];
+  if (includeMedia) {
+    const mediaUrl = buildAiModelDownloadUrl(mirror, AI_MODEL_FILENAMES.media);
+    lines.push(
+      `curl -L -C - --retry 20 --retry-delay 2 -o "${AI_MODELS_DIR_DISPLAY.replace('~', '$HOME')}/${AI_MODEL_FILENAMES.media}" "${mediaUrl}"`,
+    );
+  }
+  return lines.join(' && \\\n');
+}
 
 export const AI_MRL_DIMENSIONS: readonly MrlDimension[] = [768, 512, 256];
 

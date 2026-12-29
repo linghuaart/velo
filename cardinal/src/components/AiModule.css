@@ -224,6 +224,66 @@
   font-size: 11px;
   color: var(--velo-text-muted);
   font-family: var(--velo-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.velo-ai-model-card__links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.velo-ai-success-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(22, 163, 74, 0.28);
+  background: rgba(22, 163, 74, 0.08);
+  color: var(--velo-text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.velo-ai-manual-box {
+  border-radius: 8px;
+  border: 1px solid var(--velo-hairline);
+  background: var(--velo-surface-content-alt);
+  padding: 8px 10px;
+}
+
+.velo-ai-manual-box__summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--velo-text-secondary);
+  list-style: none;
+}
+
+.velo-ai-manual-box__summary::-webkit-details-marker {
+  display: none;
+}
+
+.velo-ai-manual-box__body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.velo-ai-code-box--multiline {
+  align-items: flex-start;
+}
+
+.velo-ai-code-box--multiline code {
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.45;
 }
 
 .velo-ai-progress-wrap {

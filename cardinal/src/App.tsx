@@ -1481,6 +1481,8 @@ function App() {
       },
       onCancelDownload: ai.cancelDownload,
       onDeleteModels: ai.deleteModels,
+      onImportModels: ai.importModels,
+      onOpenModelsDir: ai.openModelsDir,
       onPickFolders: ai.pickFolders,
       onStartIndex: ai.startIndex,
       onPauseIndex: ai.pauseIndex,
