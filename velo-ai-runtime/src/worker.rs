@@ -197,8 +197,12 @@ impl IndexWorkerControl {
             let item_err = match sink.process_item(&item, embedder) {
                 Ok(()) => None,
                 Err(err) => {
-                    warn!(file = %item, error = %err, "failed to index item; continuing batch");
-                    Some(err.to_string())
+                    if self.is_cancelled.load(Ordering::Acquire) {
+                        None
+                    } else {
+                        warn!(file = %item, error = %err, "failed to index item; continuing batch");
+                        Some(err.to_string())
+                    }
                 }
             };
 

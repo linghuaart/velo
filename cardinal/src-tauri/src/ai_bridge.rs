@@ -238,7 +238,11 @@ impl ActiveAiRuntime {
     }
 
     fn unload_heavy_buffers(&mut self) {
-        self.shutdown_llama();
+        if let Some(llama) = self.llama.take() {
+            // Permanently terminate so any in-flight worker still holding an Arc clone
+            // cannot respawn `llama-server` after disable or app exit.
+            llama.terminate();
+        }
         self.release_vectors();
     }
 
@@ -849,11 +853,16 @@ struct VeloIndexWorkSink {
     cfg: AiConfig,
     media_model_ready: bool,
     force_reindex: bool,
+    control: Arc<IndexWorkerControl>,
     state: AiModuleState,
 }
 
 impl IndexWorkSink for VeloIndexWorkSink {
     fn process_item(&self, item: &str, embedder: &dyn EmbedderBackend) -> AnyResult<()> {
+        if self.control.is_cancelled() || !self.state.0.config.read().enabled {
+            return Ok(());
+        }
+
         let df = self
             .files_by_path
             .get(item)
@@ -872,6 +881,13 @@ impl IndexWorkSink for VeloIndexWorkSink {
 
         let result = self.index_file_inner(item, df, &filename, embedder);
         if let Err(ref err) = result {
+            // Never taint healthy files as failed when interrupted by pause, cancel, or disable.
+            if self.control.is_cancelled()
+                || self.control.is_paused()
+                || !self.state.0.config.read().enabled
+            {
+                return Ok(());
+            }
             let _ = self.store.mark_file_failed(
                 item,
                 &df.folder_root,
@@ -1564,6 +1580,7 @@ pub async fn ai_start_index(
                 cfg: cfg.clone(),
                 media_model_ready: media_ready,
                 force_reindex: force,
+                control: Arc::clone(&control),
                 state: state_cloned.clone(),
             };
 
@@ -1592,13 +1609,10 @@ pub async fn ai_start_index(
 #[tauri::command]
 pub async fn ai_pause_index(state: State<'_, AiModuleState>) -> Result<(), String> {
     if let Some(control) = state.0.index_control.lock().as_ref() {
+        // `IndexWorkerControl::run_batch` tears down Multimodal `llama-server` cleanly
+        // right after the current file finishes and before parking at 0% CPU, avoiding
+        // mid-flight HTTP aborts on healthy files.
         control.pause();
-    }
-    // Free Multimodal RAM immediately while paused.
-    if let Some(active) = state.0.runtime.lock().as_mut()
-        && active.runtime_mode() == RuntimeMode::Multimodal
-    {
-        active.shutdown_llama();
     }
     Ok(())
 }
@@ -1688,13 +1702,20 @@ pub async fn ai_search(
                 match state_cloned.ensure_llama_for_mode(&cfg, RuntimeMode::QueryTextOnly) {
                     Ok(llama) => {
                         let q = req.query.trim();
-                        let vec = if req.code_only {
+                        let embed_res = if req.code_only {
                             llama.embed_code_query(q)
                         } else {
                             llama.embed_text_query(q)
+                        };
+                        match embed_res {
+                            Ok(vec) => Some(vec),
+                            Err(err) => {
+                                warn!(
+                                    "Query embedding failed ({err}); falling back to keyword search"
+                                );
+                                None
+                            }
                         }
-                        .map_err(|e| format!("Failed to embed query: {e}"))?;
-                        Some(vec)
                     }
                     Err(err) => {
                         warn!(
@@ -1894,5 +1915,78 @@ mod tests {
         );
         assert_eq!(detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
         assert_eq!(detect_image_mime(b"II*\0rest"), "image/tiff");
+    }
+
+    #[test]
+    fn paused_or_cancelled_sink_does_not_mark_file_failed() {
+        struct FailingEmbedder;
+        impl EmbedderBackend for FailingEmbedder {
+            fn embed_text_query(&self, _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("aborted"))
+            }
+            fn embed_code_query(&self, _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("aborted"))
+            }
+            fn embed_document(&self, _: &str, _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("aborted"))
+            }
+            fn embed_image_bytes(&self, _: &[u8], _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("aborted"))
+            }
+            fn embed_audio_bytes(&self, _: &[u8], _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("aborted"))
+            }
+            fn mode(&self) -> RuntimeMode {
+                RuntimeMode::Stopped
+            }
+            fn shutdown(&self) {}
+        }
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("velo-ai-sink-test-{unique}"));
+        let sample = root.join("note.txt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&sample, "hello enamel").unwrap();
+
+        let state = AiModuleState::with_paths(AiPaths::from_root(root.clone()));
+        state.0.config.write().enabled = true;
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+        let control = Arc::new(IndexWorkerControl::new());
+        assert!(control.try_begin(1));
+        control.pause();
+
+        let path_str = sample.to_string_lossy().into_owned();
+        let mut map = HashMap::new();
+        map.insert(
+            path_str.clone(),
+            DiscoveredFile {
+                path: sample.clone(),
+                folder_root: root.to_string_lossy().into_owned(),
+                modality: FileModality::Document,
+                mtime: 1,
+                size: 12,
+            },
+        );
+
+        let sink = VeloIndexWorkSink {
+            files_by_path: map,
+            store: Arc::clone(&store),
+            cfg: AiConfig {
+                enabled: true,
+                ..AiConfig::default()
+            },
+            media_model_ready: false,
+            force_reindex: true,
+            control: Arc::clone(&control),
+            state,
+        };
+
+        assert!(sink.process_item(&path_str, &FailingEmbedder).is_ok());
+        assert_eq!(store.stats().unwrap().failed_files, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

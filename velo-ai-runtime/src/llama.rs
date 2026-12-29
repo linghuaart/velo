@@ -20,7 +20,7 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tracing::{debug, info, warn};
@@ -471,8 +471,15 @@ pub struct LlamaRuntime {
     last_used_epoch_ms: AtomicU64,
     startup_timeout: Duration,
     request_timeout: Duration,
+    /// Serializes slow spawn+health-check without ever blocking `mode()`, `shutdown()`, or `terminate()`.
+    startup_lock: Mutex<()>,
+    /// Bumped on every `shutdown()` / `terminate()` so an in-flight `wait_until_healthy` aborts within ~100ms.
+    shutdown_gen: AtomicU64,
+    /// Permanent teardown latch preventing in-flight workers from respawning `llama-server` after disable/exit.
+    terminated: AtomicBool,
     process: Mutex<Option<RunningProcess>>,
     http_agent: Agent,
+    health_agent: Agent,
 }
 
 impl LlamaRuntime {
@@ -493,6 +500,12 @@ impl LlamaRuntime {
             .http_status_as_error(false)
             .build()
             .into();
+        let health_agent: Agent = Agent::config_builder()
+            .timeout_connect(Some(Duration::from_millis(300)))
+            .timeout_recv_body(Some(Duration::from_millis(300)))
+            .http_status_as_error(false)
+            .build()
+            .into();
 
         Self {
             model_dir: model_dir.into(),
@@ -502,9 +515,25 @@ impl LlamaRuntime {
             last_used_epoch_ms: AtomicU64::new(now_epoch_ms()),
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            startup_lock: Mutex::new(()),
+            shutdown_gen: AtomicU64::new(0),
+            terminated: AtomicBool::new(false),
             process: Mutex::new(None),
             http_agent,
+            health_agent,
         }
+    }
+
+    /// Permanently tears down this runtime instance, aborting any in-flight startup
+    /// and rejecting any subsequent `ensure_mode` respawn attempts.
+    pub fn terminate(&self) {
+        self.terminated.store(true, Ordering::Release);
+        self.shutdown();
+    }
+
+    /// Returns `true` if [`Self::terminate`] has been called on this runtime instance.
+    pub fn is_terminated(&self) -> bool {
+        self.terminated.load(Ordering::Acquire)
     }
 
     /// Updates the optional custom `llama-server` binary path.
@@ -579,29 +608,71 @@ impl LlamaRuntime {
             return Ok(0);
         }
 
-        let mut guard = self.process.lock();
+        if self.terminated.load(Ordering::Acquire) {
+            bail!("llama-server runtime has been terminated");
+        }
 
-        if let Some(existing) = guard.as_mut() {
-            match existing.child.try_wait() {
-                Ok(None) => {
-                    let compatible = existing.mode == target
-                        || (target == RuntimeMode::QueryTextOnly
-                            && existing.mode == RuntimeMode::Multimodal);
-                    if compatible {
-                        self.mark_used();
-                        return Ok(existing.port);
+        // Fast path: reuse an already-running compatible process without touching `startup_lock`.
+        {
+            let mut guard = self.process.lock();
+            if let Some(existing) = guard.as_mut() {
+                match existing.child.try_wait() {
+                    Ok(None) => {
+                        let compatible = existing.mode == target
+                            || (target == RuntimeMode::QueryTextOnly
+                                && existing.mode == RuntimeMode::Multimodal);
+                        if compatible {
+                            self.mark_used();
+                            return Ok(existing.port);
+                        }
+                    }
+                    Ok(Some(status)) => {
+                        warn!(status = %status, "previous llama-server exited unexpectedly");
+                        let _ = guard.take();
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "failed to poll previous llama-server status");
+                        let _ = guard.take();
                     }
                 }
-                Ok(Some(status)) => {
-                    warn!(status = %status, "previous llama-server exited unexpectedly");
-                }
-                Err(err) => {
-                    warn!(error = %err, "failed to poll previous llama-server status");
+            }
+        }
+
+        // Slow path: serialize spawn+health-check under `startup_lock` while keeping
+        // `self.process` unlocked during `wait_until_healthy` so `mode()` and `shutdown()`
+        // never block.
+        let _startup_guard = self.startup_lock.lock();
+        let start_gen = self.shutdown_gen.load(Ordering::Acquire);
+
+        if self.terminated.load(Ordering::Acquire) {
+            bail!("llama-server runtime has been terminated");
+        }
+
+        let old_proc = {
+            let mut guard = self.process.lock();
+            if let Some(existing) = guard.as_mut() {
+                match existing.child.try_wait() {
+                    Ok(None) => {
+                        let compatible = existing.mode == target
+                            || (target == RuntimeMode::QueryTextOnly
+                                && existing.mode == RuntimeMode::Multimodal);
+                        if compatible {
+                            self.mark_used();
+                            return Ok(existing.port);
+                        }
+                    }
+                    Ok(Some(status)) => {
+                        warn!(status = %status, "previous llama-server exited unexpectedly");
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "failed to poll previous llama-server status");
+                    }
                 }
             }
-            if let Some(old) = guard.take() {
-                old.kill_and_reap();
-            }
+            guard.take()
+        };
+        if let Some(old) = old_proc {
+            old.kill_and_reap();
         }
 
         let server_info = self.detect_server();
@@ -615,6 +686,12 @@ impl LlamaRuntime {
         } else {
             None
         };
+
+        if self.terminated.load(Ordering::Acquire)
+            || self.shutdown_gen.load(Ordering::Acquire) != start_gen
+        {
+            bail!("llama-server startup cancelled by shutdown");
+        }
 
         let port = find_free_localhost_port()?;
         let args = build_llama_server_args(target, &text_model, mmproj_model.as_deref(), port)?;
@@ -640,13 +717,28 @@ impl LlamaRuntime {
             mode: target,
         };
 
-        if let Err(err) = self.wait_until_healthy(&mut proc) {
+        if let Err(err) = self.wait_until_healthy(&mut proc, start_gen) {
             proc.kill_and_reap();
             return Err(err);
         }
 
-        self.mark_used();
-        *guard = Some(proc);
+        let aborted_proc = {
+            let mut guard = self.process.lock();
+            if self.terminated.load(Ordering::Acquire)
+                || self.shutdown_gen.load(Ordering::Acquire) != start_gen
+            {
+                Some(proc)
+            } else {
+                self.mark_used();
+                *guard = Some(proc);
+                None
+            }
+        };
+
+        if let Some(aborted) = aborted_proc {
+            aborted.kill_and_reap();
+            bail!("llama-server startup cancelled by shutdown");
+        }
         Ok(port)
     }
 
@@ -664,15 +756,20 @@ impl LlamaRuntime {
         bail!("required model file not ready: {filename}")
     }
 
-    fn wait_until_healthy(&self, proc: &mut RunningProcess) -> Result<()> {
+    fn wait_until_healthy(&self, proc: &mut RunningProcess, start_gen: u64) -> Result<()> {
         let url = format!("http://127.0.0.1:{}/health", proc.port);
         let deadline = Instant::now() + self.startup_timeout;
 
         while Instant::now() < deadline {
+            if self.terminated.load(Ordering::Acquire)
+                || self.shutdown_gen.load(Ordering::Acquire) != start_gen
+            {
+                bail!("llama-server startup cancelled by shutdown");
+            }
             if let Ok(Some(status)) = proc.child.try_wait() {
                 bail!("llama-server exited early with status {status} before becoming healthy");
             }
-            if let Ok(resp) = self.http_agent.get(&url).call()
+            if let Ok(resp) = self.health_agent.get(&url).call()
                 && resp.status().as_u16() == 200
             {
                 return Ok(());
@@ -776,7 +873,9 @@ impl EmbedderBackend for LlamaRuntime {
     }
 
     fn shutdown(&self) {
-        if let Some(proc) = self.process.lock().take() {
+        self.shutdown_gen.fetch_add(1, Ordering::AcqRel);
+        let existing = self.process.lock().take();
+        if let Some(proc) = existing {
             proc.kill_and_reap();
         }
     }
@@ -784,7 +883,7 @@ impl EmbedderBackend for LlamaRuntime {
 
 impl Drop for LlamaRuntime {
     fn drop(&mut self) {
-        self.shutdown();
+        self.terminate();
     }
 }
 
@@ -925,5 +1024,70 @@ mod tests {
             assert!(info.found, "expected homebrew llama-server to be detected");
             assert!(info.version.is_some(), "expected --version output");
         }
+    }
+
+    #[test]
+    fn shutdown_and_mode_do_not_block_during_slow_startup() {
+        use std::sync::Arc;
+
+        let runtime = Arc::new(LlamaRuntime::new(tempfile::tempdir().unwrap().path(), None));
+        let start_gen = runtime.shutdown_gen.load(Ordering::Acquire);
+        let port = find_free_localhost_port().unwrap();
+        let child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+
+        let rt_bg = Arc::clone(&runtime);
+        let handle = std::thread::spawn(move || {
+            let mut proc = RunningProcess {
+                child,
+                port,
+                mode: RuntimeMode::QueryTextOnly,
+            };
+            let res = rt_bg.wait_until_healthy(&mut proc, start_gen);
+            if res.is_err() {
+                proc.kill_and_reap();
+            }
+            res
+        });
+
+        std::thread::sleep(Duration::from_millis(120));
+
+        // `mode()` and `shutdown()` must return immediately without waiting on 60s startup timeout.
+        let t0 = Instant::now();
+        assert_eq!(runtime.mode(), RuntimeMode::Stopped);
+        runtime.shutdown();
+        assert!(
+            t0.elapsed() < Duration::from_millis(250),
+            "mode()+shutdown() blocked for {:?}",
+            t0.elapsed()
+        );
+
+        // `wait_until_healthy` must abort and reap the child quickly (not 60s).
+        let wait_t0 = Instant::now();
+        let res = handle.join().expect("wait thread panicked");
+        assert!(res.is_err(), "expected startup wait to be cancelled");
+        assert!(
+            wait_t0.elapsed() < Duration::from_secs(2),
+            "startup cancellation took too long: {:?}",
+            wait_t0.elapsed()
+        );
+    }
+
+    #[test]
+    fn terminate_prevents_subsequent_ensure_mode_respawn() {
+        let runtime = LlamaRuntime::new(tempfile::tempdir().unwrap().path(), None);
+        assert!(!runtime.is_terminated());
+        runtime.terminate();
+        assert!(runtime.is_terminated());
+        let err = runtime.ensure_mode(RuntimeMode::QueryTextOnly).unwrap_err();
+        assert!(
+            err.to_string().contains("terminated"),
+            "unexpected error: {err}"
+        );
     }
 }

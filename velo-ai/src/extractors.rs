@@ -670,7 +670,7 @@ pub fn extract_webloc_text(path: &Path) -> Result<String> {
 
 /// Strips HTML `<script>`, `<style>`, comments, and tags while decoding common HTML entities.
 pub fn strip_html_tags(html: &str) -> String {
-    let lower = html.to_lowercase();
+    let lower = html.to_ascii_lowercase();
     let mut cleaned = String::with_capacity(html.len());
     let mut i = 0usize;
     let bytes = lower.as_bytes();
@@ -898,6 +898,18 @@ mod tests {
         assert!(cleaned.contains("内容 & 报价"));
         assert!(!cleaned.contains("alert"));
         assert!(!cleaned.contains("secret"));
+    }
+
+    #[test]
+    fn strip_html_tags_handles_unicode_case_length_changes() {
+        // 'İ' (U+0130, 2->3 UTF-8 bytes under Unicode to_lowercase) and
+        // 'K' (U+212A, 3->1 UTF-8 bytes) must never desync byte offsets or panic.
+        let html = "<div>İstanbul Kelvin <SCRIPT>var x = 'İ';</SCRIPT><STYLE>body{}</STYLE><p>珐琅 &amp; İğne</p></div>";
+        let cleaned = strip_html_tags(html);
+        assert!(cleaned.contains("İstanbul Kelvin"));
+        assert!(cleaned.contains("珐琅 & İğne"));
+        assert!(!cleaned.contains("var x"));
+        assert!(!cleaned.contains("body{}"));
     }
 
     #[test]
