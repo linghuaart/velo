@@ -3,19 +3,23 @@
   <h1>Velo</h1>
   <p><strong>面向 macOS 的毫秒级本地文件搜索工具 · 千万级文件瞬间直达，零门槛上手</strong></p>
   <p>
-    <img src="https://img.shields.io/badge/platform-macOS%2012%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
-    <img src="https://img.shields.io/badge/core-Rust%20%2B%20Tauri%20v2-FF5A36?style=flat-square&logo=rust&logoColor=white" alt="Rust + Tauri v2">
-    <img src="https://img.shields.io/badge/version-v1.3.0-2563EB?style=flat-square" alt="v1.3.0">
-    <img src="https://img.shields.io/badge/license-MIT-059669?style=flat-square" alt="MIT License">
+    <a href="https://velo.aiac.app">
+      <img src="https://img.shields.io/badge/官网-velo.aiac.app-E24A24?style=flat-square&logo=safari&logoColor=white" alt="Velo 官网">
+    </a>
+    <a href="https://github.com/linghuaart/velo/releases/download/v1.3.0/Velo_1.3.0_aarch64.dmg">
+      <img src="https://img.shields.io/badge/下载-Velo%20v1.3.0%20DMG%20(9.3MB)-2563EB?style=flat-square&logo=apple&logoColor=white" alt="下载 Velo v1.3.0">
+    </a>
+    <img src="https://img.shields.io/badge/core-Rust%20%2B%20Tauri%20v2-111827?style=flat-square&logo=rust&logoColor=white" alt="Rust + Tauri v2">
+    <img src="https://img.shields.io/badge/license-MIT-059669?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="MIT License">
   </p>
   <p>
+    <a href="https://velo.aiac.app">官方网站</a> ·
+    <a href="#实机界面一览">实机截图</a> ·
     <a href="#核心特点">核心特点</a> ·
     <a href="#实测性能">实测性能</a> ·
     <a href="#快速安装与权限引导">快速安装</a> ·
     <a href="#3-分钟上手使用教学">使用教学</a> ·
     <a href="#搜索语法速查">搜索语法</a> ·
-    <a href="#高频快捷键">快捷键</a> ·
-    <a href="#从源码构建">源码构建</a> ·
     <a href="#关于作者与支持">关于作者与打赏</a>
   </p>
 </div>
@@ -25,6 +29,44 @@
 > **为什么做 Velo？**
 > macOS 自带的 Spotlight 在千万级文件下经常漏搜、慢半拍，且对微信/飞书深层目录、中文拼音和开发者多仓库非常不友好。
 > **Velo** 基于优秀的开源内核 [Cardinal](https://github.com/cardisoft/cardinal) 深度重构与迭代，全面聚焦**极致本地搜索体验**：更快的核心索引引擎、零学习成本的中文拼音与路径混搜、默认降噪排序、Spotlight 级极速浮窗、以及“搜完即用”的日常操作闭环。
+
+---
+
+## 实机界面一览
+
+以下均为 **Velo v1.3.0** 在 **1,412 万已索引文件** Apple Silicon Mac 实机运行截图：
+
+<p align="center">
+  <img src="docs/screenshots/search-list.png" alt="Velo v1.3.0 千万文件毫秒检索、默认智能降噪与代码实时预览" width="100%">
+  <sub>千万级全盘检索实测：1,412 万文件中定位 905 处 <code>App.tsx</code> 仅需 <strong>34 毫秒</strong>，自动降噪屏蔽 57 项构建缓存，行内显示彩色 Git 项目徽标与实时预览检查器</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>Spotlight / Raycast 级极速浮窗（<code>⌘⇧M</code>）</strong><br><br>
+      <img src="docs/screenshots/launcher-hud.png" alt="Velo 极速浮窗与跨路径混搜" width="100%"><br>
+      <sub>空格隔开路径与文件名（如 <code>Code App.tsx</code>）零语法混搜，<code>⌘1–⌘9</code> 一键直达，按 <code>Tab</code> 展开工作台</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>按 Git 项目自动聚合与分支徽标</strong><br><br>
+      <img src="docs/screenshots/project-grouping.png" alt="Velo 按 Git 项目聚合视图" width="100%"><br>
+      <sub>自动识别真实 <code>.git</code> 与 Worktree 分支，单项目一键「限定此项目」「终端」「复制路径」</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>零延迟快捷首页（置顶收藏 + 微信/飞书直达）</strong><br><br>
+      <img src="docs/screenshots/quick-home.png" alt="Velo 快捷首页、置顶收藏与智能预设" width="100%"><br>
+      <sub>启动 0ms 卡顿，★ 置顶收藏 <code>⌘1</code> 瞬开，常用目录覆盖桌面、下载、微信、企业微信与飞书文件</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>9 毫秒图片检索 + 原生「复制图片」直粘</strong><br><br>
+      <img src="docs/screenshots/image-preview.png" alt="Velo 图片实时预览与一键复制图片本体" width="100%"><br>
+      <sub>1,412 万文件中 <strong>9 毫秒</strong>锁定图片，一键以 macOS 原生图像写入剪贴板，<code>⌘V</code> 直发微信/飞书</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -63,7 +105,7 @@
 | 5,000 文件测试目录 | `5.51 ms` | **`2.07 ms`** | **2.66×** |
 | `/System/Library/Frameworks` | `121.49 ms` | **`78.81 ms`** | **1.54×** |
 
-> 实机千万级文件验证：本机 **10,650,354** 个索引节点下检索 `App.tsx` 耗时 **16 ms**；首页空查询跳过全量 IPC 序列化，冷启动立即可用。
+> 实机千万级文件验证：本机 **14,126,427** 个索引节点下检索 `app-icon.png` 仅 **9 ms**，检索 `App.tsx`（905 条结果）仅 **34 ms**；首页空查询跳过全量 IPC 序列化，冷启动立即可用。
 
 ---
 
@@ -71,7 +113,7 @@
 
 ### 第一步：下载安装
 
-1. 前往 [GitHub Releases](https://github.com/linghuaart/velo/releases) 下载最新版 `Velo_x.x.x_aarch64.dmg`（Apple Silicon）。
+1. 直接下载最新正式版：**[Velo_1.3.0_aarch64.dmg（9.3 MB · Apple Silicon）](https://github.com/linghuaart/velo/releases/download/v1.3.0/Velo_1.3.0_aarch64.dmg)**，或前往 [GitHub Releases](https://github.com/linghuaart/velo/releases) 与 [Velo 官网下载页](https://velo.aiac.app/download) 获取 SHA-256 校验值。
 2. 双击打开 `.dmg`，将 **Velo** 拖入右侧 **Applications（应用程序）** 文件夹。
 
 > **💡 首次打开遇到“已损坏 / 无法验证开发者”提示怎么办？**
