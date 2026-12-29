@@ -3,6 +3,8 @@ import { initReactI18next } from 'react-i18next';
 import enUS from './resources/en-US.json';
 import zhCN from './resources/zh-CN.json';
 import zhTW from './resources/zh-TW.json';
+import aiEn from './resources/ai-en.json';
+import aiZh from './resources/ai-zh.json';
 import jaJP from './resources/ja-JP.json';
 import koKR from './resources/ko-KR.json';
 import frFR from './resources/fr-FR.json';
@@ -17,9 +19,9 @@ import hiIN from './resources/hi-IN.json';
 import trTR from './resources/tr-TR.json';
 
 const LANGUAGE_DEFINITIONS = [
-  { code: 'en-US', label: 'English', translation: enUS },
-  { code: 'zh-CN', label: '简体中文', translation: zhCN },
-  { code: 'zh-TW', label: '繁體中文', translation: zhTW },
+  { code: 'en-US', label: 'English', translation: { ...enUS, ...aiEn } },
+  { code: 'zh-CN', label: '简体中文', translation: { ...zhCN, ...aiZh } },
+  { code: 'zh-TW', label: '繁體中文', translation: { ...zhTW, ...aiZh } },
   { code: 'ja-JP', label: '日本語', translation: jaJP },
   { code: 'ko-KR', label: '한국어', translation: koKR },
   { code: 'fr-FR', label: 'Français', translation: frFR },

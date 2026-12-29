@@ -1,0 +1,1898 @@
+//! Tauri v2 backend bridge for **Velo 2.0's optional AI Multimodal Add-on**.
+//!
+//! # Architecture & Zero-Overhead Default-OFF Contract
+//! - `AiModuleState` defaults to `config.enabled == false`.
+//! - While disabled, it holds only `AiConfig` (~200 bytes), path constants, and
+//!   lightweight atomic/mutex shells in memory: it does NOT open SQLite, does
+//!   NOT load vectors, does NOT spawn threads, and does NOT probe or launch
+//!   `llama-server`.
+//! - All persistent data lives under `~/Library/Application Support/com.velo.search/ai/`:
+//!   - `config.json` (created atomically on first write / enable)
+//!   - `models/` (EmbeddingGemma 2 Q8_0 GGUF + optional mmproj)
+//!   - `index.sqlite` (WAL SQLite index + FTS5 + fp16 vectors)
+//! - App exit hook: call `state.shutdown_on_app_exit()` from `lib.rs` `RunEvent::Exit`
+//!   / `RunEvent::ExitRequested` so no orphan `llama-server` survives exit.
+
+use anyhow::{Context, Result as AnyResult, anyhow};
+use base64::{Engine as _, engine::general_purpose};
+use crossbeam_channel::bounded;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
+};
+use parking_lot::{Condvar, Mutex, RwLock};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Emitter, State};
+use tracing::{error, info, warn};
+use velo_ai::{
+    color::{extract_dominant_colors_from_bytes, extract_dominant_colors_from_path, image_dimensions},
+    extractors::{
+        DiscoveredFile, chunk_text, extract_text_file, scan_folders, sha256_file_bounded,
+    },
+    searcher::HybridSearcher,
+    store::{FileUpsert, IndexStore, SegmentInput},
+    types::{
+        AiConfig, AiSearchRequest, AiSearchResponse, DominantColor, FileModality,
+        FolderIndexSummary, IndexStats, ModelMirror,
+    },
+};
+use velo_ai_runtime::{
+    llama::{
+        EmbedderBackend, LlamaRuntime, LlamaServerInfo, RuntimeMode,
+        detect_llama_server_with_app_bin,
+    },
+    media_tools::{
+        DEFAULT_AUDIO_WINDOW_SECS, DEFAULT_VIDEO_KEYFRAME_INTERVAL_SECS, extract_audio_windows,
+        extract_image_ocr_text, extract_pdf_pages, extract_video_keyframes,
+    },
+    models::{
+        ModelMirror as RuntimeModelMirror, delete_models, download_models, inspect_models,
+    },
+    worker::{IndexProgressSnapshot, IndexWorkSink, IndexWorkerControl},
+};
+
+const AI_APP_DIR_SUFFIX: &str = "Library/Application Support/com.velo.search/ai";
+const CONFIG_FILE_NAME: &str = "config.json";
+const MODELS_DIR_NAME: &str = "models";
+const INDEX_DB_FILE_NAME: &str = "index.sqlite";
+const BIN_DIR_NAME: &str = "bin";
+
+const EVENT_DOWNLOAD_PROGRESS: &str = "ai:download_progress";
+const EVENT_INDEX_PROGRESS: &str = "ai:index_progress";
+
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+const MAX_INDEX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_TEXT_EXTRACT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HASH_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PDF_PAGES: usize = 60;
+const MAX_AUDIO_WINDOWS: usize = 20;
+const MAX_VIDEO_KEYFRAMES: usize = 24;
+const MAX_VIDEO_AUDIO_WINDOWS: usize = 10;
+const EXCERPT_MAX_CHARS: usize = 240;
+
+const DEFAULT_SEARCH_LIMIT: usize = 40;
+const MIN_IDLE_UNLOAD_SECS: u64 = 15;
+const MAX_IDLE_UNLOAD_SECS: u64 = 3600;
+const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+const INDEX_FILE_THROTTLE: Duration = Duration::from_millis(15);
+
+#[derive(Debug, Clone)]
+pub struct AiPaths {
+    pub config_path: PathBuf,
+    pub models_dir: PathBuf,
+    pub index_db_path: PathBuf,
+    pub app_bin_dir: PathBuf,
+}
+
+impl AiPaths {
+    pub fn default_paths() -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let root_dir = home.join(AI_APP_DIR_SUFFIX);
+        Self::from_root(root_dir)
+    }
+
+    pub fn from_root(root_dir: PathBuf) -> Self {
+        Self {
+            config_path: root_dir.join(CONFIG_FILE_NAME),
+            models_dir: root_dir.join(MODELS_DIR_NAME),
+            index_db_path: root_dir.join(INDEX_DB_FILE_NAME),
+            app_bin_dir: root_dir.join(BIN_DIR_NAME),
+        }
+    }
+}
+
+/// Status payload matching the frontend `AiModuleStatus` contract (`snake_case`).
+#[derive(Debug, Clone, Serialize)]
+pub struct AiModuleStatus {
+    pub enabled: bool,
+    pub text_model_ready: bool,
+    pub media_model_ready: bool,
+    pub text_model_bytes: u64,
+    pub media_model_bytes: u64,
+    pub llama_server_found: bool,
+    pub llama_server_path: Option<String>,
+    pub llama_server_version: Option<String>,
+    /// Serialized strictly as `"stopped" | "query_text" | "multimodal"`.
+    pub runtime_mode: &'static str,
+    pub is_downloading: bool,
+    pub is_indexing: bool,
+    pub is_paused: bool,
+    pub current_file: Option<String>,
+    pub stats: IndexStats,
+    pub folders: Vec<FolderIndexSummary>,
+}
+
+/// Heavy runtime resources; strictly `None` while AI is disabled.
+struct ActiveAiRuntime {
+    store: Option<Arc<IndexStore>>,
+    searcher: Option<Arc<HybridSearcher>>,
+    llama: Option<Arc<LlamaRuntime>>,
+    llama_info_cache: Option<(Option<String>, LlamaServerInfo)>,
+    last_activity: Instant,
+}
+
+impl ActiveAiRuntime {
+    fn new() -> Self {
+        Self {
+            store: None,
+            searcher: None,
+            llama: None,
+            llama_info_cache: None,
+            last_activity: Instant::now(),
+        }
+    }
+
+    fn touch(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    fn runtime_mode(&self) -> RuntimeMode {
+        self.llama
+            .as_deref()
+            .map(LlamaRuntime::mode)
+            .unwrap_or(RuntimeMode::Stopped)
+    }
+
+    fn ensure_store(&mut self, db_path: &Path) -> Result<Arc<IndexStore>, String> {
+        if let Some(store) = self.store.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create AI index directory: {e}"))?;
+        }
+        let store = IndexStore::open(db_path)
+            .map_err(|e| format!("Failed to open AI index database: {e}"))?;
+        let arc = Arc::new(store);
+        self.store = Some(Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    fn ensure_searcher(&mut self, db_path: &Path) -> Result<Arc<HybridSearcher>, String> {
+        if let Some(searcher) = self.searcher.as_ref() {
+            return Ok(Arc::clone(searcher));
+        }
+        let store = self.ensure_store(db_path)?;
+        let searcher = Arc::new(HybridSearcher::new(store));
+        self.searcher = Some(Arc::clone(&searcher));
+        Ok(searcher)
+    }
+
+    fn ensure_llama(
+        &mut self,
+        paths: &AiPaths,
+        custom_llama_path: Option<String>,
+    ) -> Arc<LlamaRuntime> {
+        if let Some(llama) = self.llama.as_ref() {
+            llama.set_custom_llama_path(custom_llama_path);
+            return Arc::clone(llama);
+        }
+        let rt = Arc::new(LlamaRuntime::with_app_bin_dir(
+            paths.models_dir.clone(),
+            custom_llama_path,
+            Some(paths.app_bin_dir.clone()),
+        ));
+        self.llama = Some(Arc::clone(&rt));
+        rt
+    }
+
+    fn detect_llama_cached(
+        &mut self,
+        paths: &AiPaths,
+        custom_path: Option<&str>,
+    ) -> LlamaServerInfo {
+        let key = custom_path.map(|s| s.to_string());
+        if let Some((cached_key, cached_info)) = self.llama_info_cache.as_ref()
+            && *cached_key == key
+        {
+            return cached_info.clone();
+        }
+        let detected = detect_llama_server_with_app_bin(custom_path, Some(&paths.app_bin_dir));
+        self.llama_info_cache = Some((key, detected.clone()));
+        detected
+    }
+
+    fn shutdown_llama(&mut self) {
+        if let Some(llama) = self.llama.as_ref() {
+            llama.shutdown();
+        }
+    }
+
+    fn release_vectors(&mut self) {
+        if let Some(searcher) = self.searcher.as_ref() {
+            searcher.release_vectors();
+        }
+    }
+
+    fn unload_heavy_buffers(&mut self) {
+        self.shutdown_llama();
+        self.release_vectors();
+    }
+
+    fn has_loaded_resources(&self) -> bool {
+        let llama_running = self
+            .llama
+            .as_ref()
+            .is_some_and(|l| l.mode() != RuntimeMode::Stopped);
+        let vectors_loaded = self.searcher.as_ref().is_some_and(|s| s.vectors_loaded());
+        llama_running || vectors_loaded
+    }
+}
+
+struct AiModuleInner {
+    paths: AiPaths,
+    config: RwLock<AiConfig>,
+    runtime: Mutex<Option<ActiveAiRuntime>>,
+    // Download state
+    is_downloading: AtomicBool,
+    download_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    // Indexing state
+    is_indexing: AtomicBool,
+    index_control: Mutex<Option<Arc<IndexWorkerControl>>>,
+    current_file: Mutex<Option<String>>,
+    // Idle reaper wakeup
+    reaper_running: AtomicBool,
+    reaper_stop: AtomicBool,
+    reaper_cv: (Mutex<bool>, Condvar),
+}
+
+/// Shared Tauri-managed state for the optional AI module.
+///
+/// Cloning is cheap (single `Arc` bump) and safe across threads.
+#[derive(Clone)]
+pub struct AiModuleState(Arc<AiModuleInner>);
+
+impl Default for AiModuleState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AiModuleState {
+    /// Creates a strictly lazy, default-OFF state.
+    ///
+    /// Only checks whether `config.json` already exists; never creates folders,
+    /// opens SQLite, loads vectors, spawns threads, or probes `llama-server`.
+    pub fn new() -> Self {
+        Self::with_paths(AiPaths::default_paths())
+    }
+
+    pub fn with_paths(paths: AiPaths) -> Self {
+        let config = load_config_if_exists(&paths.config_path);
+        Self(Arc::new(AiModuleInner {
+            paths,
+            config: RwLock::new(config),
+            runtime: Mutex::new(None),
+            is_downloading: AtomicBool::new(false),
+            download_cancel: Mutex::new(None),
+            is_indexing: AtomicBool::new(false),
+            index_control: Mutex::new(None),
+            current_file: Mutex::new(None),
+            reaper_running: AtomicBool::new(false),
+            reaper_stop: AtomicBool::new(false),
+            reaper_cv: (Mutex::new(false), Condvar::new()),
+        }))
+    }
+
+    /// Synchronously cancels background jobs, kills `llama-server`, and releases
+    /// vector buffers. Safe to call from Tauri's `RunEvent::Exit` / `ExitRequested`.
+    pub fn shutdown_on_app_exit(&self) {
+        self.0.reaper_stop.store(true, Ordering::Release);
+        self.wake_reaper();
+
+        if let Some(cancel) = self.0.download_cancel.lock().take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.0.is_downloading.store(false, Ordering::Release);
+
+        if let Some(control) = self.0.index_control.lock().as_ref() {
+            control.cancel();
+        }
+        self.0.is_indexing.store(false, Ordering::Release);
+        *self.0.current_file.lock() = None;
+
+        if let Some(mut active) = self.0.runtime.lock().take() {
+            active.unload_heavy_buffers();
+        }
+        info!("AI module shut down cleanly");
+    }
+
+    fn wake_reaper(&self) {
+        let (lock, cv) = &self.0.reaper_cv;
+        let mut flag = lock.lock();
+        *flag = true;
+        cv.notify_all();
+    }
+
+    fn ensure_idle_reaper(&self) {
+        let idle_secs = self.0.config.read().idle_unload_secs;
+        if idle_secs == 0 {
+            return;
+        }
+        if self
+            .0
+            .reaper_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.0.reaper_stop.store(false, Ordering::Release);
+        let state = self.clone();
+        let spawn_res = std::thread::Builder::new()
+            .name("velo-ai-idle-reaper".to_string())
+            .spawn(move || {
+                loop {
+                    let (lock, cv) = &state.0.reaper_cv;
+                    let mut woken = lock.lock();
+                    let _ = cv.wait_for(&mut woken, IDLE_CHECK_INTERVAL);
+                    *woken = false;
+                    drop(woken);
+
+                    if state.0.reaper_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+
+                    let cfg = state.0.config.read().clone();
+                    if !cfg.enabled {
+                        if let Some(mut active) = state.0.runtime.lock().take() {
+                            active.unload_heavy_buffers();
+                        }
+                        break;
+                    }
+
+                    if cfg.idle_unload_secs == 0 {
+                        // Manual resident mode requested.
+                        break;
+                    }
+
+                    if state.0.is_indexing.load(Ordering::Acquire) {
+                        continue;
+                    }
+
+                    let idle_limit = Duration::from_secs(cfg.idle_unload_secs);
+                    let mut guard = state.0.runtime.lock();
+                    let Some(active) = guard.as_mut() else {
+                        break;
+                    };
+
+                    if !active.has_loaded_resources() {
+                        break;
+                    }
+
+                    if let Some(llama) = active.llama.as_ref() {
+                        let _ = llama.check_idle_shutdown(cfg.idle_unload_secs);
+                    }
+
+                    if active.last_activity.elapsed() >= idle_limit {
+                        info!(
+                            "AI idle timeout ({}s) reached; shutting down llama-server and releasing vectors",
+                            cfg.idle_unload_secs
+                        );
+                        active.unload_heavy_buffers();
+                        break;
+                    }
+                }
+                state.0.reaper_running.store(false, Ordering::Release);
+            });
+
+        if let Err(err) = spawn_res {
+            self.0.reaper_running.store(false, Ordering::Release);
+            warn!("Failed to spawn AI idle reaper thread: {err}");
+        }
+    }
+
+    fn require_enabled_config(&self) -> Result<AiConfig, String> {
+        let cfg = self.0.config.read().clone();
+        if !cfg.enabled {
+            return Err("AI module is disabled".to_string());
+        }
+        Ok(cfg)
+    }
+
+    fn with_active<T>(
+        &self,
+        f: impl FnOnce(&mut ActiveAiRuntime, &AiPaths) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self.0.runtime.lock();
+        let active = guard.get_or_insert_with(ActiveAiRuntime::new);
+        f(active, &self.0.paths)
+    }
+
+    fn touch_activity(&self) {
+        if let Some(active) = self.0.runtime.lock().as_mut() {
+            active.touch();
+        }
+    }
+
+    fn ensure_llama_for_mode(
+        &self,
+        cfg: &AiConfig,
+        target_mode: RuntimeMode,
+    ) -> Result<Arc<LlamaRuntime>, String> {
+        let model_status = inspect_models(&self.0.paths.models_dir);
+        if !model_status.text_model_ready {
+            return Err("Text embedding model is not downloaded".to_string());
+        }
+        if target_mode == RuntimeMode::Multimodal && !model_status.media_model_ready {
+            return Err("Multimodal vision/audio model is not downloaded".to_string());
+        }
+
+        let llama = self.with_active(|active, paths| {
+            let server_info = active.detect_llama_cached(paths, cfg.custom_llama_path.as_deref());
+            if !server_info.found {
+                return Err(
+                    "llama-server not found. Install via `brew install llama.cpp` or set a custom path."
+                        .to_string(),
+                );
+            }
+            let rt = active.ensure_llama(paths, cfg.custom_llama_path.clone());
+            active.touch();
+            Ok(rt)
+        })?;
+
+        // Boot / reuse llama-server WITHOUT holding `self.0.runtime` mutex so `ai_get_status`
+        // never blocks during model startup.
+        llama
+            .ensure_mode(target_mode)
+            .map_err(|e| format!("Failed to start llama-server ({target_mode:?}): {e}"))?;
+
+        self.touch_activity();
+        self.ensure_idle_reaper();
+        Ok(llama)
+    }
+}
+
+fn to_runtime_mirror(mirror: ModelMirror) -> RuntimeModelMirror {
+    match mirror {
+        ModelMirror::Huggingface => RuntimeModelMirror::Huggingface,
+        ModelMirror::HfMirror => RuntimeModelMirror::HfMirror,
+    }
+}
+
+fn runtime_mode_str(mode: RuntimeMode) -> &'static str {
+    match mode {
+        RuntimeMode::Stopped => "stopped",
+        RuntimeMode::QueryTextOnly => "query_text",
+        RuntimeMode::Multimodal => "multimodal",
+    }
+}
+
+fn detect_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        "image/tiff"
+    } else {
+        "image/jpeg"
+    }
+}
+
+fn truncate_excerpt(text: &str, max_chars: usize) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        match chars.next() {
+            Some(ch) => out.push(ch),
+            None => return Some(out),
+        }
+    }
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn line_number_at_char_offset(full_text: &str, char_offset: usize) -> f64 {
+    let mut line = 1usize;
+    for (idx, ch) in full_text.chars().enumerate() {
+        if idx >= char_offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+        }
+    }
+    line as f64
+}
+
+fn load_config_if_exists(path: &Path) -> AiConfig {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AiConfig::default();
+    };
+    match serde_json::from_str::<AiConfig>(&raw) {
+        Ok(cfg) => sanitize_config(cfg),
+        Err(err) => {
+            warn!(
+                "Failed to parse AI config at {}: {err}; using default-OFF",
+                path.display()
+            );
+            AiConfig::default()
+        }
+    }
+}
+
+fn save_config_atomic(path: &Path, config: &AiConfig) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid AI config path: {}", path.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create AI config directory: {e}"))?;
+
+    let payload = serde_json::to_vec_pretty(config)
+        .map_err(|e| format!("Failed to serialize AI config: {e}"))?;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_path = parent.join(format!(
+        "{CONFIG_FILE_NAME}.tmp.{}.{}",
+        std::process::id(),
+        unique
+    ));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to persist AI config atomically: {err}"));
+    }
+    Ok(())
+}
+
+fn expand_tilde(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "~" {
+        return std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")?;
+        return Some(
+            PathBuf::from(home)
+                .join(rest)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    if trimmed.starts_with('/') {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn sanitize_folder_list(input: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(input.len());
+    for raw in input {
+        if let Some(normalized) = expand_tilde(&raw)
+            && seen.insert(normalized.clone())
+        {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+fn sanitize_config(mut config: AiConfig) -> AiConfig {
+    if !matches!(config.mrl_dim, 256 | 512 | 768) {
+        config.mrl_dim = 768;
+    }
+    // `0` explicitly represents manual-resident mode ("手动常驻").
+    if config.idle_unload_secs != 0 {
+        config.idle_unload_secs = config
+            .idle_unload_secs
+            .clamp(MIN_IDLE_UNLOAD_SECS, MAX_IDLE_UNLOAD_SECS);
+    }
+    config.custom_llama_path = config.custom_llama_path.and_then(|p| {
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            expand_tilde(trimmed).or_else(|| Some(trimmed.to_string()))
+        }
+    });
+    config.indexed_folders = sanitize_folder_list(config.indexed_folders);
+    config.code_folders = sanitize_folder_list(config.code_folders);
+    config.excluded_patterns = config
+        .excluded_patterns
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    config
+}
+
+fn is_valid_safe_absolute_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("Invalid file path".to_string());
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(format!("Path must be absolute: {raw}"));
+    }
+    if !path.exists() {
+        return Err(format!("Path does not exist: {raw}"));
+    }
+    Ok(path)
+}
+
+fn open_plain_path(path: &Path) -> Result<(), String> {
+    let status = Command::new("open")
+        .arg("--")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("Failed to open path: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("open exited with status {status}"))
+    }
+}
+
+/// Opens a PDF at a 1-indexed page or audio/video at a timestamp using
+/// AppleScript `on run argv` so untrusted paths are NEVER interpolated into
+/// shell or AppleScript source code. Falls back cleanly to `open -- <path>`.
+fn open_hit_impl(path_str: &str, loc: Option<f64>, modality: FileModality) -> Result<(), String> {
+    let path = is_valid_safe_absolute_path(path_str)?;
+
+    match (modality, loc) {
+        (FileModality::Pdf, Some(page_f)) if page_f.is_finite() && page_f >= 1.0 => {
+            let page = page_f.floor() as u64;
+            const PDF_APPLESCRIPT: &str = r#"on run argv
+    set filePath to item 1 of argv
+    set targetPage to (item 2 of argv) as integer
+    tell application "Preview"
+        activate
+        open POSIX file filePath
+        delay 0.35
+    end tell
+    tell application "System Events"
+        tell process "Preview"
+            keystroke "g" using {command down, option down}
+            delay 0.15
+            keystroke (targetPage as text)
+            key code 36
+        end tell
+    end tell
+end run"#;
+            let status = Command::new("osascript")
+                .arg("-e")
+                .arg(PDF_APPLESCRIPT)
+                .arg(&path)
+                .arg(page.to_string())
+                .status();
+            match status {
+                Ok(s) if s.success() => Ok(()),
+                Ok(s) => {
+                    warn!("Preview page-jump AppleScript exited {s}; falling back to plain open");
+                    open_plain_path(&path)
+                }
+                Err(err) => {
+                    warn!(
+                        "Failed to run osascript for PDF jump: {err}; falling back to plain open"
+                    );
+                    open_plain_path(&path)
+                }
+            }
+        }
+        (FileModality::Video | FileModality::Audio, Some(secs_f))
+            if secs_f.is_finite() && secs_f >= 0.0 =>
+        {
+            const MEDIA_APPLESCRIPT: &str = r#"on run argv
+    set filePath to item 1 of argv
+    set targetSecs to (item 2 of argv) as number
+    tell application "QuickTime Player"
+        activate
+        set doc to open POSIX file filePath
+        try
+            set current time of doc to targetSecs
+            play doc
+        end try
+    end tell
+end run"#;
+            let status = Command::new("osascript")
+                .arg("-e")
+                .arg(MEDIA_APPLESCRIPT)
+                .arg(&path)
+                .arg(format!("{secs_f:.2}"))
+                .status();
+            match status {
+                Ok(s) if s.success() => Ok(()),
+                Ok(s) => {
+                    warn!("QuickTime seek AppleScript exited {s}; falling back to plain open");
+                    open_plain_path(&path)
+                }
+                Err(err) => {
+                    warn!(
+                        "Failed to run osascript for media seek: {err}; falling back to plain open"
+                    );
+                    open_plain_path(&path)
+                }
+            }
+        }
+        _ => open_plain_path(&path),
+    }
+}
+
+fn read_clipboard_image_bytes(app_handle: &AppHandle) -> Result<Vec<u8>, String> {
+    let (tx, rx) = bounded::<Result<Vec<u8>, String>>(1);
+    app_handle
+        .run_on_main_thread(move || {
+            let result = objc2::rc::autoreleasepool(|_| {
+                let pasteboard = NSPasteboard::generalPasteboard();
+                // SAFETY: `NSPasteboardTypePNG` and `NSPasteboardTypeTIFF` are immutable
+                // AppKit extern string constants valid for the lifetime of the process.
+                let (png_type, tiff_type) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+                let ns_data = pasteboard
+                    .dataForType(png_type)
+                    .or_else(|| pasteboard.dataForType(tiff_type))
+                    .ok_or_else(|| "No PNG or TIFF image found on the clipboard".to_string())?;
+                if ns_data.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+                    return Err(format!(
+                        "Clipboard image exceeds {} MiB limit",
+                        MAX_CLIPBOARD_IMAGE_BYTES / (1024 * 1024)
+                    ));
+                }
+                let bytes = ns_data.to_vec();
+                if bytes.is_empty() {
+                    return Err("Clipboard image data is empty".to_string());
+                }
+                Ok(bytes)
+            });
+            let _ = tx.send(result);
+        })
+        .map_err(|e| format!("Failed to dispatch clipboard image read: {e:?}"))?;
+
+    rx.recv()
+        .map_err(|e| format!("Failed to receive clipboard image bytes: {e:?}"))?
+}
+
+async fn read_clipboard_image_bytes_async(app_handle: AppHandle) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_clipboard_image_bytes(&app_handle))
+        .await
+        .map_err(|e| format!("Clipboard image read task failed: {e}"))?
+}
+
+fn emit_index_progress(app: &AppHandle, snapshot: IndexProgressSnapshot) {
+    if let Err(err) = app.emit(EVENT_INDEX_PROGRESS, snapshot) {
+        warn!("Failed to emit {EVENT_INDEX_PROGRESS}: {err}");
+    }
+}
+
+/// Guard ensuring `Multimodal` `llama-server` mode is torn down, cached vectors are
+/// invalidated so newly indexed items become searchable immediately, and indexing flags
+/// reset whenever the background indexer exits.
+struct IndexingExitGuard {
+    state: AiModuleState,
+}
+
+impl Drop for IndexingExitGuard {
+    fn drop(&mut self) {
+        self.state.0.is_indexing.store(false, Ordering::Release);
+        *self.state.0.current_file.lock() = None;
+        *self.state.0.index_control.lock() = None;
+
+        if let Some(active) = self.state.0.runtime.lock().as_mut() {
+            if active.runtime_mode() == RuntimeMode::Multimodal {
+                info!("Indexing finished/stopped; tearing down Multimodal llama-server");
+                active.shutdown_llama();
+            }
+            active.release_vectors();
+        }
+    }
+}
+
+// ============================================================================
+// End-to-End Multimodal Indexing Work Sink (`velo-ai` + `velo-ai-runtime`)
+// ============================================================================
+
+struct VeloIndexWorkSink {
+    files_by_path: HashMap<String, DiscoveredFile>,
+    store: Arc<IndexStore>,
+    cfg: AiConfig,
+    media_model_ready: bool,
+    force_reindex: bool,
+    state: AiModuleState,
+}
+
+impl IndexWorkSink for VeloIndexWorkSink {
+    fn process_item(&self, item: &str, embedder: &dyn EmbedderBackend) -> AnyResult<()> {
+        let df = self
+            .files_by_path
+            .get(item)
+            .ok_or_else(|| anyhow!("discovered file metadata missing for {item}"))?;
+
+        if !self.force_reindex && !self.store.needs_reindex(item, df.mtime, df.size)? {
+            return Ok(());
+        }
+
+        let filename = df
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(item)
+            .to_string();
+
+        let result = self.index_file_inner(item, df, &filename, embedder);
+        if let Err(ref err) = result {
+            let _ = self.store.mark_file_failed(
+                item,
+                &df.folder_root,
+                df.modality,
+                df.mtime,
+                df.size,
+                &err.to_string(),
+            );
+        }
+
+        self.state.touch_activity();
+        std::thread::sleep(INDEX_FILE_THROTTLE);
+        result
+    }
+}
+
+impl VeloIndexWorkSink {
+    fn index_file_inner(
+        &self,
+        path_str: &str,
+        df: &DiscoveredFile,
+        filename: &str,
+        embedder: &dyn EmbedderBackend,
+    ) -> AnyResult<()> {
+        let content_hash = sha256_file_bounded(&df.path, MAX_HASH_BYTES).ok();
+        let mut dominant_colors: Vec<DominantColor> = Vec::new();
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+        let mut segments: Vec<SegmentInput> = Vec::new();
+
+        match df.modality {
+            FileModality::Image => {
+                if let Some((w, h)) = image_dimensions(&df.path) {
+                    width = Some(w);
+                    height = Some(h);
+                }
+                if let Ok(colors) = extract_dominant_colors_from_path(&df.path) {
+                    dominant_colors = colors;
+                }
+                let ocr_text = if self.cfg.enable_ocr {
+                    extract_image_ocr_text(&df.path).ok().flatten()
+                } else {
+                    None
+                };
+
+                let vec = if self.media_model_ready && df.size <= MAX_INDEX_IMAGE_BYTES {
+                    let bytes = std::fs::read(&df.path)
+                        .with_context(|| format!("failed to read image {}", df.path.display()))?;
+                    let mime = detect_image_mime(&bytes);
+                    Some(embedder.embed_image_bytes(&bytes, mime)?)
+                } else {
+                    let fallback_text = ocr_text.as_deref().unwrap_or(filename);
+                    Some(embedder.embed_document(filename, fallback_text)?)
+                };
+
+                let excerpt = ocr_text
+                    .as_deref()
+                    .and_then(|s| truncate_excerpt(s, EXCERPT_MAX_CHARS));
+
+                segments.push(SegmentInput {
+                    segment_kind: "image".to_string(),
+                    modality: FileModality::Image,
+                    loc: None,
+                    loc_end: None,
+                    excerpt,
+                    body_text: None,
+                    ocr_text,
+                    vec,
+                });
+            }
+
+            FileModality::Pdf => {
+                let pages = extract_pdf_pages(&df.path, MAX_PDF_PAGES).unwrap_or_default();
+                for page in pages {
+                    let page_num = page.page_number as f64;
+                    let text_trimmed = page.text.trim();
+
+                    if let Some(jpeg) = page.rendered_jpeg.as_deref()
+                        && self.media_model_ready
+                    {
+                        let vec = embedder.embed_image_bytes(jpeg, "image/jpeg")?;
+                        segments.push(SegmentInput {
+                            segment_kind: "pdf_page_visual".to_string(),
+                            modality: FileModality::Pdf,
+                            loc: Some(page_num),
+                            loc_end: Some(page_num),
+                            excerpt: truncate_excerpt(text_trimmed, EXCERPT_MAX_CHARS),
+                            body_text: if text_trimmed.is_empty() {
+                                None
+                            } else {
+                                Some(text_trimmed.to_string())
+                            },
+                            ocr_text: None,
+                            vec: Some(vec),
+                        });
+                    } else if !text_trimmed.is_empty() {
+                        for chunk in chunk_text(text_trimmed, 1200, 120) {
+                            let vec = embedder.embed_document(filename, &chunk.text)?;
+                            segments.push(SegmentInput {
+                                segment_kind: "pdf_page".to_string(),
+                                modality: FileModality::Pdf,
+                                loc: Some(page_num),
+                                loc_end: Some(page_num),
+                                excerpt: truncate_excerpt(&chunk.text, EXCERPT_MAX_CHARS),
+                                body_text: Some(chunk.text),
+                                ocr_text: None,
+                                vec: Some(vec),
+                            });
+                        }
+                    }
+                }
+                if segments.is_empty() {
+                    let vec = embedder.embed_document(filename, filename)?;
+                    segments.push(SegmentInput {
+                        segment_kind: "filename_fallback".to_string(),
+                        modality: FileModality::Pdf,
+                        loc: Some(1.0),
+                        loc_end: None,
+                        excerpt: Some(filename.to_string()),
+                        body_text: Some(filename.to_string()),
+                        ocr_text: None,
+                        vec: Some(vec),
+                    });
+                }
+            }
+
+            FileModality::Document | FileModality::Code | FileModality::WebClip => {
+                let text = extract_text_file(&df.path, MAX_TEXT_EXTRACT_BYTES)?;
+                let chunks = chunk_text(&text, 1200, 160);
+                for chunk in chunks {
+                    let vec = embedder.embed_document(filename, &chunk.text)?;
+                    let loc = if df.modality == FileModality::Code {
+                        Some(line_number_at_char_offset(&text, chunk.char_offset))
+                    } else {
+                        Some((chunk.index + 1) as f64)
+                    };
+                    segments.push(SegmentInput {
+                        segment_kind: "text_chunk".to_string(),
+                        modality: df.modality,
+                        loc,
+                        loc_end: None,
+                        excerpt: truncate_excerpt(&chunk.text, EXCERPT_MAX_CHARS),
+                        body_text: Some(chunk.text),
+                        ocr_text: None,
+                        vec: Some(vec),
+                    });
+                }
+                if segments.is_empty() {
+                    let vec = embedder.embed_document(filename, filename)?;
+                    segments.push(SegmentInput {
+                        segment_kind: "filename_fallback".to_string(),
+                        modality: df.modality,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: Some(filename.to_string()),
+                        body_text: Some(filename.to_string()),
+                        ocr_text: None,
+                        vec: Some(vec),
+                    });
+                }
+            }
+
+            FileModality::Audio => {
+                if self.cfg.enable_media_audio_video && self.media_model_ready {
+                    let windows = extract_audio_windows(
+                        &df.path,
+                        DEFAULT_AUDIO_WINDOW_SECS,
+                        MAX_AUDIO_WINDOWS,
+                    )
+                    .unwrap_or_default();
+                    for win in windows {
+                        let vec = embedder.embed_audio_bytes(&win.wav_bytes, "audio/wav")?;
+                        segments.push(SegmentInput {
+                            segment_kind: "audio_window".to_string(),
+                            modality: FileModality::Audio,
+                            loc: Some(win.start_secs),
+                            loc_end: Some(win.end_secs),
+                            excerpt: None,
+                            body_text: None,
+                            ocr_text: None,
+                            vec: Some(vec),
+                        });
+                    }
+                }
+                if segments.is_empty() {
+                    let vec = embedder.embed_document(filename, filename)?;
+                    segments.push(SegmentInput {
+                        segment_kind: "filename_fallback".to_string(),
+                        modality: FileModality::Audio,
+                        loc: Some(0.0),
+                        loc_end: None,
+                        excerpt: Some(filename.to_string()),
+                        body_text: Some(filename.to_string()),
+                        ocr_text: None,
+                        vec: Some(vec),
+                    });
+                }
+            }
+
+            FileModality::Video => {
+                if self.cfg.enable_media_audio_video && self.media_model_ready {
+                    let frames = extract_video_keyframes(
+                        &df.path,
+                        DEFAULT_VIDEO_KEYFRAME_INTERVAL_SECS,
+                        MAX_VIDEO_KEYFRAMES,
+                    )
+                    .unwrap_or_default();
+                    for (idx, frame) in frames.iter().enumerate() {
+                        if idx == 0
+                            && dominant_colors.is_empty()
+                            && let Ok(colors) = extract_dominant_colors_from_bytes(&frame.jpeg_bytes)
+                        {
+                            dominant_colors = colors;
+                        }
+                        let vec = embedder.embed_image_bytes(&frame.jpeg_bytes, "image/jpeg")?;
+                        segments.push(SegmentInput {
+                            segment_kind: "video_keyframe".to_string(),
+                            modality: FileModality::Video,
+                            loc: Some(frame.timestamp_secs),
+                            loc_end: Some(frame.timestamp_secs + DEFAULT_VIDEO_KEYFRAME_INTERVAL_SECS),
+                            excerpt: None,
+                            body_text: None,
+                            ocr_text: None,
+                            vec: Some(vec),
+                        });
+                    }
+
+                    let audio_windows = extract_audio_windows(
+                        &df.path,
+                        DEFAULT_AUDIO_WINDOW_SECS,
+                        MAX_VIDEO_AUDIO_WINDOWS,
+                    )
+                    .unwrap_or_default();
+                    for win in audio_windows {
+                        let vec = embedder.embed_audio_bytes(&win.wav_bytes, "audio/wav")?;
+                        segments.push(SegmentInput {
+                            segment_kind: "video_audio_window".to_string(),
+                            modality: FileModality::Video,
+                            loc: Some(win.start_secs),
+                            loc_end: Some(win.end_secs),
+                            excerpt: None,
+                            body_text: None,
+                            ocr_text: None,
+                            vec: Some(vec),
+                        });
+                    }
+                }
+                if segments.is_empty() {
+                    let vec = embedder.embed_document(filename, filename)?;
+                    segments.push(SegmentInput {
+                        segment_kind: "filename_fallback".to_string(),
+                        modality: FileModality::Video,
+                        loc: Some(0.0),
+                        loc_end: None,
+                        excerpt: Some(filename.to_string()),
+                        body_text: Some(filename.to_string()),
+                        ocr_text: None,
+                        vec: Some(vec),
+                    });
+                }
+            }
+        }
+
+        let upsert = FileUpsert {
+            path: path_str.to_string(),
+            filename: filename.to_string(),
+            folder_root: df.folder_root.clone(),
+            modality: df.modality,
+            mtime: df.mtime,
+            size: df.size,
+            content_hash,
+            dominant_colors,
+            width,
+            height,
+        };
+        self.store.upsert_file_with_segments(&upsert, &segments)?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Tauri IPC Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn ai_get_config(state: State<'_, AiModuleState>) -> Result<AiConfig, String> {
+    Ok(state.0.config.read().clone())
+}
+
+#[tauri::command]
+pub async fn ai_set_config(
+    config: AiConfig,
+    state: State<'_, AiModuleState>,
+) -> Result<AiConfig, String> {
+    let sanitized = sanitize_config(config);
+    save_config_atomic(&state.0.paths.config_path, &sanitized)?;
+
+    let was_enabled;
+    let custom_llama_changed;
+    let idle_enabled_now;
+    {
+        let mut guard = state.0.config.write();
+        was_enabled = guard.enabled;
+        custom_llama_changed = guard.custom_llama_path != sanitized.custom_llama_path;
+        idle_enabled_now = guard.idle_unload_secs == 0 && sanitized.idle_unload_secs > 0;
+        *guard = sanitized.clone();
+    }
+
+    if !sanitized.enabled {
+        // Immediate full teardown on disable: cancel indexing/download, kill llama-server,
+        // release vectors, and drop SQLite handle so disabled state returns to zero overhead.
+        if was_enabled {
+            info!(
+                "AI module disabled; cancelling jobs, shutting down llama-server, releasing vectors"
+            );
+        }
+        state.shutdown_on_app_exit();
+    } else {
+        if custom_llama_changed
+            && let Some(active) = state.0.runtime.lock().as_mut()
+        {
+            active.llama_info_cache = None;
+            active.shutdown_llama();
+            if let Some(llama) = active.llama.as_ref() {
+                llama.set_custom_llama_path(sanitized.custom_llama_path.clone());
+            }
+        }
+        if idle_enabled_now {
+            state.ensure_idle_reaper();
+        }
+    }
+
+    Ok(sanitized)
+}
+
+#[tauri::command]
+pub async fn ai_get_status(state: State<'_, AiModuleState>) -> Result<AiModuleStatus, String> {
+    let cfg = state.0.config.read().clone();
+    let is_downloading = state.0.is_downloading.load(Ordering::Acquire);
+    let is_indexing = state.0.is_indexing.load(Ordering::Acquire);
+    let (is_paused, control_current_file) = state
+        .0
+        .index_control
+        .lock()
+        .as_ref()
+        .map(|ctrl| {
+            let snap = ctrl.snapshot();
+            (snap.is_paused, snap.current_file)
+        })
+        .unwrap_or((false, None));
+    let current_file = control_current_file.or_else(|| state.0.current_file.lock().clone());
+
+    // Strict default-OFF invariant: when disabled, never open SQLite, never load vectors,
+    // never spawn threads, and never touch or probe llama-server.
+    if !cfg.enabled {
+        return Ok(AiModuleStatus {
+            enabled: false,
+            text_model_ready: false,
+            media_model_ready: false,
+            text_model_bytes: 0,
+            media_model_bytes: 0,
+            llama_server_found: false,
+            llama_server_path: None,
+            llama_server_version: None,
+            runtime_mode: "stopped",
+            is_downloading,
+            is_indexing,
+            is_paused,
+            current_file,
+            stats: IndexStats::default(),
+            folders: Vec::new(),
+        });
+    }
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let model_status = inspect_models(&state_cloned.0.paths.models_dir);
+        let db_exists = state_cloned.0.paths.index_db_path.exists();
+
+        let (llama_info, runtime_mode, stats, folders) =
+            state_cloned.with_active(|active, paths| {
+                let llama_info =
+                    active.detect_llama_cached(paths, cfg.custom_llama_path.as_deref());
+                let mode = active.runtime_mode();
+
+                let (stats, folders) = if db_exists {
+                    match active.ensure_store(&paths.index_db_path) {
+                        Ok(store) => (
+                            store.stats().unwrap_or_default(),
+                            store.folder_summaries().unwrap_or_default(),
+                        ),
+                        Err(err) => {
+                            warn!("Failed to read AI index stats: {err}");
+                            (IndexStats::default(), Vec::new())
+                        }
+                    }
+                } else {
+                    (IndexStats::default(), Vec::new())
+                };
+
+                Ok((llama_info, mode, stats, folders))
+            })?;
+
+        Ok(AiModuleStatus {
+            enabled: true,
+            text_model_ready: model_status.text_model_ready,
+            media_model_ready: model_status.media_model_ready,
+            text_model_bytes: model_status.text_model_bytes,
+            media_model_bytes: model_status.media_model_bytes,
+            llama_server_found: llama_info.found,
+            llama_server_path: llama_info
+                .path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            llama_server_version: llama_info.version,
+            runtime_mode: runtime_mode_str(runtime_mode),
+            is_downloading,
+            is_indexing,
+            is_paused,
+            current_file,
+            stats,
+            folders,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to collect AI status: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_download_models(
+    app: AppHandle,
+    mirror: ModelMirror,
+    include_media: bool,
+    state: State<'_, AiModuleState>,
+) -> Result<(), String> {
+    if state
+        .0
+        .is_downloading
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("Model download is already in progress".to_string());
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    *state.0.download_cancel.lock() = Some(Arc::clone(&cancel));
+    let state_cloned = state.inner().clone();
+    let models_dir = state.0.paths.models_dir.clone();
+    let rt_mirror = to_runtime_mirror(mirror);
+
+    std::thread::Builder::new()
+        .name("velo-ai-model-download".to_string())
+        .spawn(move || {
+            if let Err(err) = std::fs::create_dir_all(&models_dir) {
+                error!("Failed to create AI models directory: {err}");
+                let _ = app.emit(
+                    EVENT_DOWNLOAD_PROGRESS,
+                    serde_json::json!({
+                        "file_name": "",
+                        "downloaded_bytes": 0,
+                        "total_bytes": 0,
+                        "overall_downloaded": 0,
+                        "overall_total": 0,
+                        "speed_bps": 0,
+                        "stage": "error",
+                        "done": true,
+                        "error": format!("Failed to create models directory: {err}"),
+                    }),
+                );
+            } else {
+                let app_for_cb = app.clone();
+                let res = download_models(
+                    &models_dir,
+                    rt_mirror,
+                    include_media,
+                    cancel,
+                    move |progress| {
+                        let _ = app_for_cb.emit(EVENT_DOWNLOAD_PROGRESS, &progress);
+                    },
+                );
+                if let Err(err) = res {
+                    warn!("AI model download ended with error: {err}");
+                    let _ = app.emit(
+                        EVENT_DOWNLOAD_PROGRESS,
+                        serde_json::json!({
+                            "file_name": "",
+                            "downloaded_bytes": 0,
+                            "total_bytes": 0,
+                            "overall_downloaded": 0,
+                            "overall_total": 0,
+                            "speed_bps": 0,
+                            "stage": "error",
+                            "done": true,
+                            "error": err.to_string(),
+                        }),
+                    );
+                }
+            }
+            *state_cloned.0.download_cancel.lock() = None;
+            state_cloned
+                .0
+                .is_downloading
+                .store(false, Ordering::Release);
+        })
+        .map_err(|e| {
+            *state.0.download_cancel.lock() = None;
+            state.0.is_downloading.store(false, Ordering::Release);
+            format!("Failed to start model download thread: {e}")
+        })?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_cancel_download(state: State<'_, AiModuleState>) -> Result<(), String> {
+    if let Some(cancel) = state.0.download_cancel.lock().as_ref() {
+        cancel.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_delete_models(state: State<'_, AiModuleState>) -> Result<(), String> {
+    if state.0.is_downloading.load(Ordering::Acquire) {
+        return Err("Cannot delete models while a download is in progress".to_string());
+    }
+    if state.0.is_indexing.load(Ordering::Acquire) {
+        return Err("Cannot delete models while indexing is in progress".to_string());
+    }
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Shut down llama-server before removing model files so no open mmap/fd lingers.
+        if let Some(active) = state_cloned.0.runtime.lock().as_mut() {
+            active.shutdown_llama();
+        }
+        delete_models(&state_cloned.0.paths.models_dir)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to delete AI models: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Delete models task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_pick_folders(app_handle: AppHandle) -> Result<Vec<String>, String> {
+    let (tx, rx) = bounded::<Result<Vec<String>, String>>(1);
+
+    app_handle
+        .run_on_main_thread(move || {
+            let result = objc2::rc::autoreleasepool(|_| {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return Err("Folder picker must run on the main thread".to_string());
+                };
+                let panel = NSOpenPanel::openPanel(mtm);
+                panel.setCanChooseDirectories(true);
+                panel.setCanChooseFiles(false);
+                panel.setAllowsMultipleSelection(true);
+                panel.setCanCreateDirectories(false);
+
+                if panel.runModal() == NSModalResponseOK {
+                    let urls = panel.URLs();
+                    let paths = urls
+                        .to_vec()
+                        .into_iter()
+                        .filter_map(|url| url.path().map(|p| p.to_string()))
+                        .collect::<Vec<_>>();
+                    Ok(paths)
+                } else {
+                    Ok(Vec::new())
+                }
+            });
+            let _ = tx.send(result);
+        })
+        .map_err(|e| format!("Failed to dispatch multi-folder picker: {e:?}"))?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|e| format!("Failed to receive multi-folder picker result: {e:?}"))?
+    })
+    .await
+    .map_err(|e| format!("Multi-folder picker task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_start_index(
+    app: AppHandle,
+    folders: Option<Vec<String>>,
+    force_reindex: Option<bool>,
+    state: State<'_, AiModuleState>,
+) -> Result<(), String> {
+    let cfg = state.require_enabled_config()?;
+    let target_folders =
+        sanitize_folder_list(folders.unwrap_or_else(|| cfg.indexed_folders.clone()));
+    if target_folders.is_empty() {
+        return Err("No folders selected for AI indexing".to_string());
+    }
+
+    let model_status = inspect_models(&state.0.paths.models_dir);
+    if !model_status.text_model_ready {
+        return Err("Text embedding model is not downloaded".to_string());
+    }
+
+    if state
+        .0
+        .is_indexing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("AI indexing is already in progress".to_string());
+    }
+
+    let control = Arc::new(IndexWorkerControl::new());
+    *state.0.index_control.lock() = Some(Arc::clone(&control));
+    *state.0.current_file.lock() = None;
+
+    let force = force_reindex.unwrap_or(false);
+    let media_ready = model_status.media_model_ready;
+    let state_cloned = state.inner().clone();
+    let target_mode = if media_ready {
+        RuntimeMode::Multimodal
+    } else {
+        RuntimeMode::QueryTextOnly
+    };
+
+    std::thread::Builder::new()
+        .name("velo-ai-indexer".to_string())
+        .spawn(move || {
+            let _exit_guard = IndexingExitGuard {
+                state: state_cloned.clone(),
+            };
+
+            let discovered = scan_folders(
+                &target_folders,
+                &cfg.excluded_patterns,
+                &cfg.code_folders,
+                cfg.enable_media_audio_video,
+            );
+            let total = discovered.len();
+
+            let store = match state_cloned
+                .with_active(|active, paths| active.ensure_store(&paths.index_db_path))
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    emit_index_progress(
+                        &app,
+                        IndexProgressSnapshot {
+                            is_indexing: false,
+                            is_paused: false,
+                            processed: 0,
+                            total,
+                            current_file: None,
+                            error: Some(err),
+                        },
+                    );
+                    return;
+                }
+            };
+
+            let llama = match state_cloned.ensure_llama_for_mode(&cfg, target_mode) {
+                Ok(rt) => rt,
+                Err(err) => {
+                    emit_index_progress(
+                        &app,
+                        IndexProgressSnapshot {
+                            is_indexing: false,
+                            is_paused: false,
+                            processed: 0,
+                            total,
+                            current_file: None,
+                            error: Some(err),
+                        },
+                    );
+                    return;
+                }
+            };
+
+            let mut item_paths = Vec::with_capacity(discovered.len());
+            let mut files_by_path = HashMap::with_capacity(discovered.len());
+            for df in discovered {
+                let path_str = df.path.to_string_lossy().into_owned();
+                item_paths.push(path_str.clone());
+                files_by_path.insert(path_str, df);
+            }
+
+            let sink = VeloIndexWorkSink {
+                files_by_path,
+                store: Arc::clone(&store),
+                cfg: cfg.clone(),
+                media_model_ready: media_ready,
+                force_reindex: force,
+                state: state_cloned.clone(),
+            };
+
+            let state_for_cb = state_cloned.clone();
+            let app_for_cb = app.clone();
+            let _final_snap = control.run_batch(item_paths, llama.as_ref(), &sink, move |snap| {
+                *state_for_cb.0.current_file.lock() = snap.current_file.clone();
+                emit_index_progress(&app_for_cb, snap);
+            });
+
+            if !control.is_cancelled()
+                && let Err(err) = store.prune_deleted_under(&target_folders)
+            {
+                warn!("Failed to prune deleted files under AI index roots: {err}");
+            }
+        })
+        .map_err(|e| {
+            state.0.is_indexing.store(false, Ordering::Release);
+            *state.0.index_control.lock() = None;
+            format!("Failed to start AI indexer thread: {e}")
+        })?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_pause_index(state: State<'_, AiModuleState>) -> Result<(), String> {
+    if let Some(control) = state.0.index_control.lock().as_ref() {
+        control.pause();
+    }
+    // Free Multimodal RAM immediately while paused.
+    if let Some(active) = state.0.runtime.lock().as_mut()
+        && active.runtime_mode() == RuntimeMode::Multimodal
+    {
+        active.shutdown_llama();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_resume_index(state: State<'_, AiModuleState>) -> Result<(), String> {
+    if let Some(control) = state.0.index_control.lock().as_ref() {
+        control.resume();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_cancel_index(state: State<'_, AiModuleState>) -> Result<(), String> {
+    if let Some(control) = state.0.index_control.lock().as_ref() {
+        control.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_clear_index(state: State<'_, AiModuleState>) -> Result<(), String> {
+    if state.0.is_indexing.load(Ordering::Acquire) {
+        if let Some(control) = state.0.index_control.lock().as_ref() {
+            control.cancel();
+        }
+        return Err("Indexing is stopping; please retry clearing in a moment".to_string());
+    }
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state_cloned.with_active(|active, paths| {
+            if paths.index_db_path.exists() {
+                let store = active.ensure_store(&paths.index_db_path)?;
+                store
+                    .clear_all()
+                    .map_err(|e| format!("Failed to clear AI index: {e}"))?;
+            }
+            active.release_vectors();
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| format!("Clear AI index task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_search(
+    request: AiSearchRequest,
+    state: State<'_, AiModuleState>,
+) -> Result<AiSearchResponse, String> {
+    let cfg = state.require_enabled_config()?;
+    let state_cloned = state.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let total_start = Instant::now();
+        let mut req = request;
+        if req.limit == 0 {
+            req.limit = DEFAULT_SEARCH_LIMIT;
+        }
+        if req.mrl_dim.is_none() {
+            req.mrl_dim = Some(cfg.mrl_dim);
+        }
+
+        // Compute query vector lazily — pure color/keyword/similar_to_path searches
+        // never boot llama-server.
+        let embed_start = Instant::now();
+        let query_vec: Option<Vec<f32>> = if let Some(b64) = req.query_image_base64.as_deref() {
+            let image_bytes = general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|e| format!("Invalid query image base64: {e}"))?;
+            if image_bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+                return Err("Query image exceeds 25 MiB limit".to_string());
+            }
+            let mime = detect_image_mime(&image_bytes);
+            let llama = state_cloned.ensure_llama_for_mode(&cfg, RuntimeMode::Multimodal)?;
+            let vec = llama
+                .embed_image_bytes(&image_bytes, mime)
+                .map_err(|e| format!("Failed to embed query image: {e}"))?;
+            Some(vec)
+        } else if req.similar_to_path.is_some() {
+            // HybridSearcher uses stored file vector directly without re-encoding.
+            None
+        } else if !req.query.trim().is_empty() {
+            let model_status = inspect_models(&state_cloned.0.paths.models_dir);
+            if model_status.text_model_ready {
+                match state_cloned.ensure_llama_for_mode(&cfg, RuntimeMode::QueryTextOnly) {
+                    Ok(llama) => {
+                        let q = req.query.trim();
+                        let vec = if req.code_only {
+                            llama.embed_code_query(q)
+                        } else {
+                            llama.embed_text_query(q)
+                        }
+                        .map_err(|e| format!("Failed to embed query: {e}"))?;
+                        Some(vec)
+                    }
+                    Err(err) => {
+                        warn!(
+                            "Semantic runtime unavailable ({err}); falling back to keyword search"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let embed_ms = embed_start.elapsed().as_millis() as u64;
+
+        let search_start = Instant::now();
+        let searcher =
+            state_cloned.with_active(|active, paths| active.ensure_searcher(&paths.index_db_path))?;
+        if !searcher.vectors_loaded() {
+            searcher
+                .load_vectors()
+                .map_err(|e| format!("Failed to load AI vector buffer: {e}"))?;
+        }
+        state_cloned.touch_activity();
+        let mut response = searcher
+            .search(&req, query_vec.as_deref())
+            .map_err(|e| format!("AI search failed: {e}"))?;
+        let search_ms = search_start.elapsed().as_millis() as u64;
+
+        state_cloned.ensure_idle_reaper();
+
+        response.embed_ms = embed_ms;
+        response.search_ms = search_ms;
+        response.elapsed_ms = total_start.elapsed().as_millis() as u64;
+        Ok(response)
+    })
+    .await
+    .map_err(|e| format!("AI search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_find_similar(
+    path: String,
+    color_hex: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AiModuleState>,
+) -> Result<AiSearchResponse, String> {
+    if path.trim().is_empty() {
+        return Err("Reference path cannot be empty".to_string());
+    }
+    let request = AiSearchRequest {
+        query: String::new(),
+        modalities: Vec::new(),
+        folders: Vec::new(),
+        color_hex,
+        color_tolerance: None,
+        similar_to_path: Some(path),
+        query_image_base64: None,
+        code_only: false,
+        mrl_dim: None,
+        limit: limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+    };
+    ai_search(request, state).await
+}
+
+#[tauri::command]
+pub async fn ai_search_clipboard_image(
+    app: AppHandle,
+    limit: Option<usize>,
+    color_hex: Option<String>,
+    state: State<'_, AiModuleState>,
+) -> Result<AiSearchResponse, String> {
+    let cfg = state.require_enabled_config()?;
+    let model_status = inspect_models(&state.0.paths.models_dir);
+    if !model_status.media_model_ready {
+        return Err(
+            "Multimodal vision/audio model is required for clipboard image search".to_string(),
+        );
+    }
+
+    let image_bytes = read_clipboard_image_bytes_async(app).await?;
+    let state_cloned = state.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let total_start = Instant::now();
+        let embed_start = Instant::now();
+        let mime = detect_image_mime(&image_bytes);
+        let llama = state_cloned.ensure_llama_for_mode(&cfg, RuntimeMode::Multimodal)?;
+        let query_vec = llama
+            .embed_image_bytes(&image_bytes, mime)
+            .map_err(|e| format!("Failed to embed clipboard image: {e}"))?;
+        let embed_ms = embed_start.elapsed().as_millis() as u64;
+
+        let req = AiSearchRequest {
+            query: String::new(),
+            modalities: Vec::new(),
+            folders: Vec::new(),
+            color_hex,
+            color_tolerance: None,
+            similar_to_path: None,
+            query_image_base64: None,
+            code_only: false,
+            mrl_dim: Some(cfg.mrl_dim),
+            limit: limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+        };
+
+        let search_start = Instant::now();
+        let searcher =
+            state_cloned.with_active(|active, paths| active.ensure_searcher(&paths.index_db_path))?;
+        if !searcher.vectors_loaded() {
+            searcher
+                .load_vectors()
+                .map_err(|e| format!("Failed to load AI vector buffer: {e}"))?;
+        }
+        state_cloned.touch_activity();
+        let mut response = searcher
+            .search(&req, Some(&query_vec))
+            .map_err(|e| format!("Clipboard image search failed: {e}"))?;
+        let search_ms = search_start.elapsed().as_millis() as u64;
+
+        state_cloned.ensure_idle_reaper();
+
+        response.embed_ms = embed_ms;
+        response.search_ms = search_ms;
+        response.elapsed_ms = total_start.elapsed().as_millis() as u64;
+        Ok(response)
+    })
+    .await
+    .map_err(|e| format!("Clipboard image search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_open_hit(
+    path: String,
+    loc: Option<f64>,
+    modality: FileModality,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_hit_impl(&path, loc, modality))
+        .await
+        .map_err(|e| format!("Open AI hit task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_off_state_never_creates_dirs_or_runtime() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("velo-ai-bridge-test-{unique}"));
+        assert!(!root.exists());
+
+        let state = AiModuleState::with_paths(AiPaths::from_root(root.clone()));
+        assert!(!state.0.config.read().enabled);
+        assert!(state.0.runtime.lock().is_none());
+        assert!(!root.exists(), "default-OFF must not create directories");
+        assert!(state.require_enabled_config().is_err());
+
+        // Shutdown on idle disabled state must be a safe no-op.
+        state.shutdown_on_app_exit();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn sanitize_config_preserves_manual_resident_and_normalizes_dims() {
+        let cfg = sanitize_config(AiConfig {
+            mrl_dim: 999,
+            idle_unload_secs: 0,
+            custom_llama_path: Some("   ".to_string()),
+            ..AiConfig::default()
+        });
+        assert_eq!(cfg.mrl_dim, 768);
+        assert_eq!(cfg.idle_unload_secs, 0);
+        assert_eq!(cfg.custom_llama_path, None);
+
+        let clamped = sanitize_config(AiConfig {
+            mrl_dim: 256,
+            idle_unload_secs: 3,
+            ..AiConfig::default()
+        });
+        assert_eq!(clamped.mrl_dim, 256);
+        assert_eq!(clamped.idle_unload_secs, MIN_IDLE_UNLOAD_SECS);
+    }
+
+    #[test]
+    fn safe_path_and_mime_helpers_validate_inputs() {
+        assert!(is_valid_safe_absolute_path("").is_err());
+        assert!(is_valid_safe_absolute_path("relative/path.png").is_err());
+        assert!(is_valid_safe_absolute_path("/tmp/bad\0path.png").is_err());
+        assert_eq!(
+            detect_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            "image/png"
+        );
+        assert_eq!(detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(detect_image_mime(b"II*\0rest"), "image/tiff");
+    }
+}

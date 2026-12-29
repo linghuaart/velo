@@ -1,3 +1,4 @@
+mod ai_bridge;
 mod background;
 mod commands;
 mod lifecycle;
@@ -9,6 +10,12 @@ mod sort;
 mod velo_actions;
 mod window_controls;
 
+use ai_bridge::{
+    AiModuleState, ai_cancel_download, ai_cancel_index, ai_clear_index, ai_delete_models,
+    ai_download_models, ai_find_similar, ai_get_config, ai_get_status, ai_open_hit,
+    ai_pause_index, ai_pick_folders, ai_resume_index, ai_search, ai_search_clipboard_image,
+    ai_set_config, ai_start_index,
+};
 use anyhow::Result;
 use background::{
     BackgroundLoopChannels, IconPayload, build_search_cache, emit_status_bar_update,
@@ -129,6 +136,7 @@ pub fn run() -> Result<()> {
         });
 
     let app = builder
+        .manage(AiModuleState::new())
         .manage(SearchState::new(
             search_tx,
             node_info_tx,
@@ -175,6 +183,22 @@ pub fn run() -> Result<()> {
             pick_folder,
             open_full_disk_access_settings,
             resolve_git_projects,
+            ai_get_config,
+            ai_set_config,
+            ai_get_status,
+            ai_download_models,
+            ai_cancel_download,
+            ai_delete_models,
+            ai_pick_folders,
+            ai_start_index,
+            ai_pause_index,
+            ai_resume_index,
+            ai_cancel_index,
+            ai_clear_index,
+            ai_search,
+            ai_find_similar,
+            ai_search_clipboard_image,
+            ai_open_hit,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -222,6 +246,7 @@ pub fn run() -> Result<()> {
         app.run(move |app_handle, event| match event {
             RunEvent::Exit => {
                 APP_QUIT.store(true, Ordering::Relaxed);
+                app_handle.state::<AiModuleState>().shutdown_on_app_exit();
                 flush_cache_to_file_once(&finish_tx, db_path);
             }
             RunEvent::ExitRequested { api, code, .. } => {
@@ -234,6 +259,7 @@ pub fn run() -> Result<()> {
                     );
                 }
 
+                app_handle.state::<AiModuleState>().shutdown_on_app_exit();
                 flush_cache_to_file_once(&finish_tx, db_path);
 
                 if code.is_none() {

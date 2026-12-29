@@ -242,11 +242,12 @@
         "general": "General",
         "search": "Search",
         "indexing": "Indexing",
+        "ai": "AI Multimodal",
         "shortcuts": "Shortcuts",
         "about": "About & Support"
       },
       "status": {
-        "version": "Velo 1.3.0",
+        "version": "Velo 2.0.0",
         "indexedCount": "{{formatted}} indexed",
         "indexedUnknown": "Fast local index",
         "rescan": "Rescan now",
@@ -328,7 +329,7 @@
       },
       "about": {
         "title": "About & Support",
-        "version": "Velo 1.3.0",
+        "version": "Velo 2.0.0",
         "tagline": "Blazing-fast local search workbench crafted for macOS",
         "pills": {
           "localOnly": "100% Local",

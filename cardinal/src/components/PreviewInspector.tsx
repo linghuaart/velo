@@ -21,6 +21,7 @@ export type PreviewInspectorProps = {
   isPinned?: boolean;
   onTogglePin?: (path: string) => void;
   onCopyImage?: (path: string) => Promise<boolean> | boolean | void;
+  onFindSimilarImage?: (path: string) => void;
 };
 
 const KIND_LABELS: Record<FilePreviewKind, string> = {
@@ -125,6 +126,7 @@ export function PreviewInspector({
   isPinned = false,
   onTogglePin,
   onCopyImage,
+  onFindSimilarImage,
 }: PreviewInspectorProps): React.JSX.Element {
   const [payload, setPayload] = useState<FilePreviewPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -514,6 +516,19 @@ export function PreviewInspector({
                       ? '复制失败'
                       : '复制图片'}
                 </span>
+              </button>
+            ) : null}
+            {payload.kind === 'image' && isImageFilePath(payload.path) && onFindSimilarImage ? (
+              <button
+                type="button"
+                className="velo-btn velo-btn--secondary velo-btn--full velo-inspector-similar-btn"
+                onClick={() => onFindSimilarImage(payload.path)}
+                title="使用 AI 多模态向量查找相似款图片"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 2.2l1.25 3.4L12.6 6.85 9.25 8.1 8 11.5 6.75 8.1 3.4 6.85l3.35-1.25L8 2.2z" />
+                </svg>
+                <span>找相似款</span>
               </button>
             ) : null}
             <div className="velo-inspector__action-row">

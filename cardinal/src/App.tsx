@@ -7,7 +7,9 @@ import { FileRow } from './components/FileRow';
 import { SearchBar } from './components/SearchBar';
 import { FilesTabContent } from './components/FilesTabContent';
 import { PermissionOverlay } from './components/PermissionOverlay';
-import PreferencesOverlay from './components/PreferencesOverlay';
+import PreferencesOverlay, { type PreferencesSectionId } from './components/PreferencesOverlay';
+import { AiSearchPanel } from './components/AiSearchPanel';
+import type { AiSettingsSectionProps } from './components/AiSettingsSection';
 import StatusBar from './components/StatusBar';
 import { VeloFilterBar } from './components/VeloFilterBar';
 import { PreviewInspector } from './components/PreviewInspector';
@@ -50,6 +52,7 @@ import { useFilesTabEffects } from './hooks/useFilesTabEffects';
 import { useFilesTabState } from './hooks/useFilesTabState';
 import { useVeloSearchPrefs } from './hooks/useVeloSearchPrefs';
 import { useUpdater } from './hooks/useUpdater';
+import { useAiModule } from './hooks/useAiModule';
 import {
   formatDirectoryScopeQuery,
   loadSavedSearches,
@@ -353,6 +356,20 @@ function App() {
   }, []);
 
   const updater = useUpdater({ autoCheckOnMount: true, delayMs: 6000 });
+  const ai = useAiModule();
+  const [searchMode, setSearchMode] = useState<'fast' | 'ai'>('fast');
+  const [aiInitialSimilarPath, setAiInitialSimilarPath] = useState<string | null>(null);
+  const [preferencesInitialSection, setPreferencesInitialSection] = useState<
+    PreferencesSectionId | undefined
+  >(undefined);
+
+  // Immediately exit AI workbench mode if user disables AI add-on.
+  useEffect(() => {
+    if (!ai.config.enabled && searchMode === 'ai') {
+      setSearchMode('fast');
+      setAiInitialSimilarPath(null);
+    }
+  }, [ai.config.enabled, searchMode]);
 
   const recentFiles = useMemo(
     () => [...frecencyRecords].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt).slice(0, 9),
@@ -1403,6 +1420,77 @@ function App() {
     applyThemePreference(next);
   }, []);
 
+  const handleClosePreferences = useCallback(() => {
+    setPreferencesInitialSection(undefined);
+    closePreferences();
+  }, [closePreferences]);
+
+  const handleOpenAiSettings = useCallback(() => {
+    setPreferencesInitialSection('ai');
+    openPreferences();
+  }, []);
+
+  const handleSearchModeChange = useCallback(
+    (nextMode: 'fast' | 'ai') => {
+      if (nextMode === 'ai') {
+        if (!ai.config.enabled) return;
+        if (layoutMode === 'launcher') {
+          setLayoutMode('workbench');
+        }
+        setSearchMode('ai');
+      } else {
+        setSearchMode('fast');
+        setAiInitialSimilarPath(null);
+        focusSearchInput();
+      }
+    },
+    [ai.config.enabled, focusSearchInput, layoutMode],
+  );
+
+  const handleFindSimilarFromPreview = useCallback(
+    (targetPath: string) => {
+      if (!ai.config.enabled || !targetPath) return;
+      if (layoutMode === 'launcher') {
+        setLayoutMode('workbench');
+      }
+      setAiInitialSimilarPath(targetPath);
+      setSearchMode('ai');
+    },
+    [ai.config.enabled, layoutMode],
+  );
+
+  const aiSettingsSectionProps: AiSettingsSectionProps = useMemo(
+    () => ({
+      config: ai.config,
+      status: ai.status,
+      downloadProgress: ai.downloadProgress,
+      indexProgress: ai.indexProgress,
+      error: ai.error,
+      onClearError: ai.clearError,
+      onToggleEnabled: async (enabled) => {
+        await ai.setEnabled(enabled);
+      },
+      onUpdateConfig: async (patch) => {
+        await ai.updateConfig(patch);
+      },
+      onRefreshStatus: async () => {
+        await ai.refreshStatus();
+      },
+      onDownloadModels: async (opts) => {
+        await ai.downloadModels(opts);
+      },
+      onCancelDownload: ai.cancelDownload,
+      onDeleteModels: ai.deleteModels,
+      onPickFolders: ai.pickFolders,
+      onStartIndex: ai.startIndex,
+      onPauseIndex: ai.pauseIndex,
+      onResumeIndex: ai.resumeIndex,
+      onCancelIndex: ai.cancelIndex,
+      onClearIndex: ai.clearIndex,
+    }),
+    [ai],
+  );
+
   const renderRow = useCallback(
     (rowIndex: number, item: SearchResultItem | undefined, rowStyle: CSSProperties) => {
       if (!item) {
@@ -1486,12 +1574,19 @@ function App() {
   const mainContainerClassName = `container${
     layoutMode === 'launcher' ? ' container--launcher' : ''
   }`;
+  const isAiWorkbenchActive = ai.config.enabled && searchMode === 'ai' && activeTab === 'files';
   const showInspector =
-    activeTab === 'files' && !showQuickHome && layoutMode === 'workbench' && inspectorOpen;
+    !isAiWorkbenchActive &&
+    activeTab === 'files' &&
+    !showQuickHome &&
+    layoutMode === 'workbench' &&
+    inspectorOpen;
   const activePreviewPath = selectedPaths.length > 0 ? selectedPaths[0] : null;
   const isPrimarySelectedPinned = activePreviewPath
     ? isPathPinned(pinnedItems, activePreviewPath)
     : false;
+  const canFindSimilarFromPreview =
+    ai.config.enabled && Boolean(ai.status?.media_model_ready);
   const handleBrowseAllFiles = useCallback(() => {
     setBrowseAllInEmptyQuery(true);
     queueSearch('', { immediate: true, force: true });
@@ -1506,32 +1601,78 @@ function App() {
       >
         <div className="velo-header-stack">
           <div className="velo-titlebar" data-tauri-drag-region="">
-            <SearchBar
-              inputRef={searchInputRef}
-              placeholder={searchPlaceholder}
-              ariaLabel={searchAriaLabel}
-              value={searchInputValue}
-              onChange={onQueryChange}
-              onKeyDown={onSearchInputKeyDown}
-              directoryScopeEnabled={activeTab === 'files'}
-              directoryScopeOpen={directoryScopeOpen}
-              directoryScopeLabel={directoryScopeLabel}
-              directoryPlaceholder={directorySearchPlaceholder}
-              directoryValue={directoryInputValue}
-              onToggleDirectoryScope={toggleDirectoryScope}
-              onDirectoryChange={onDirectoryQueryChange}
-              onDirectoryKeyDown={onDirectoryInputKeyDown}
-              caseSensitive={caseSensitive}
-              onToggleCaseSensitive={onToggleCaseSensitive}
-              caseSensitiveLabel={caseSensitiveLabel}
-              onFocus={handleSearchFocus}
-              onBlur={handleSearchBlur}
-              syntaxSuggestionsEnabled={activeTab === 'files'}
-              onApplyQueryValue={(nextVal) => submitFilesQuery(nextVal)}
-              onOpenCommandPalette={openCommandPalette}
-            />
+            {isAiWorkbenchActive ? (
+              <div className="velo-ai-titlebar-bar" data-tauri-drag-region="">
+                <div className="velo-ai-titlebar-bar__left">
+                  <div
+                    className="velo-ai-mode-switch"
+                    role="tablist"
+                    aria-label="搜索模式切换"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={false}
+                      className="velo-ai-mode-switch__btn"
+                      onClick={() => handleSearchModeChange('fast')}
+                    >
+                      极速文件名
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={true}
+                      className="velo-ai-mode-switch__btn is-active"
+                      onClick={() => handleSearchModeChange('ai')}
+                    >
+                      AI 多模态
+                    </button>
+                  </div>
+                  <span className="velo-ai-titlebar-bar__caption">
+                    EmbeddingGemma 2 本地多模态工作台
+                  </span>
+                </div>
+                <div className="velo-ai-titlebar-bar__right">
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--ghost velo-btn--xs"
+                    onClick={handleOpenAiSettings}
+                  >
+                    AI 设置
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <SearchBar
+                inputRef={searchInputRef}
+                placeholder={searchPlaceholder}
+                ariaLabel={searchAriaLabel}
+                value={searchInputValue}
+                onChange={onQueryChange}
+                onKeyDown={onSearchInputKeyDown}
+                directoryScopeEnabled={activeTab === 'files'}
+                directoryScopeOpen={directoryScopeOpen}
+                directoryScopeLabel={directoryScopeLabel}
+                directoryPlaceholder={directorySearchPlaceholder}
+                directoryValue={directoryInputValue}
+                onToggleDirectoryScope={toggleDirectoryScope}
+                onDirectoryChange={onDirectoryQueryChange}
+                onDirectoryKeyDown={onDirectoryInputKeyDown}
+                caseSensitive={caseSensitive}
+                onToggleCaseSensitive={onToggleCaseSensitive}
+                caseSensitiveLabel={caseSensitiveLabel}
+                onFocus={handleSearchFocus}
+                onBlur={handleSearchBlur}
+                syntaxSuggestionsEnabled={activeTab === 'files'}
+                onApplyQueryValue={(nextVal) => submitFilesQuery(nextVal)}
+                onOpenCommandPalette={openCommandPalette}
+                showAiModeToggle={ai.config.enabled && activeTab === 'files'}
+                searchMode={searchMode}
+                onSearchModeChange={handleSearchModeChange}
+              />
+            )}
           </div>
-          {activeTab === 'files' ? (
+          {activeTab === 'files' && !isAiWorkbenchActive ? (
             <VeloFilterBar
               query={searchInputValue}
               directoryQuery={directoryInputValue}
@@ -1619,90 +1760,131 @@ function App() {
         </div>
 
         <div className="velo-workbench-body">
-          <div className="velo-workbench-main">
-            <div className={resultsContainerClassName} style={containerStyle}>
-              {activeTab === 'events' ? (
-                <FSEventsPanel
-                  ref={eventsPanelRef}
-                  events={filteredEvents}
-                  onResizeStart={onEventResizeStart}
-                  onContextMenu={handleEventsContextMenu}
-                  onHeaderContextMenu={showEventsHeaderContextMenu}
-                  searchQuery={eventFilterQuery}
-                  caseInsensitive={!caseSensitive}
-                />
-              ) : showQuickHome ? (
-                <QuickHomePanel
-                  recentFiles={recentFiles}
-                  pinnedItems={pinnedItems}
-                  quickScopes={quickScopes}
-                  savedSearches={savedSearches}
-                  scannedFiles={scannedFiles}
-                  onOpenFile={handleOpenPath}
-                  onRevealInFinder={handleRevealInFinder}
-                  onScopeDirectory={handleScopeDirectory}
-                  onApplyPreset={(q, dir) => handleApplyQueryFromBar(q, { directoryQuery: dir })}
-                  onBrowseAllFiles={handleBrowseAllFiles}
-                  onTogglePin={handleTogglePin}
-                />
-              ) : (
-                <FilesTabContent
-                  headerRef={headerRef}
-                  onResizeStart={onResizeStart}
-                  onHeaderContextMenu={showFilesHeaderContextMenu}
-                  displayState={displayState}
-                  searchErrorMessage={searchErrorMessage}
-                  currentQuery={currentQuery}
-                  currentDirectoryQuery={currentDirectoryQuery}
-                  virtualListRef={virtualListRef}
-                  results={effectiveResults}
-                  dataResultsVersion={resultsVersion}
-                  displayedResultsVersion={effectiveResultsVersion}
-                  rowHeight={effectiveRowHeight}
-                  overscan={OVERSCAN_ROW_COUNT}
-                  renderRow={renderRow}
-                  onScrollSync={handleHorizontalSync}
-                  sortState={sortState}
-                  onSortToggle={handleSortToggle}
-                  sortDisabled={sortButtonsDisabled}
-                  sortDisabledTooltip={sortDisabledTooltip}
-                  viewMode={layoutMode === 'launcher' ? 'list' : viewMode}
-                  hideColumnHeader={layoutMode === 'launcher'}
-                  selectedIndices={selectedIndexSet}
-                  activeIndex={activeRowIndex}
-                  selectedPathsForDrag={selectedPaths}
-                  onGridSelect={handleRowSelect}
-                  onGridOpen={handleOpenPath}
-                  onGridContextMenu={handleRowContextMenu}
-                  onGridItemsResolved={setGridResolvedItems}
-                  deferGridFetch={isSmartRankingPending}
-                  onScopeDirectory={handleScopeDirectory}
-                  onOpenInTerminal={handleOpenInTerminal}
-                  onCopyPaths={(paths) => void handleCopyPaths(paths)}
-                  onProjectQuickOpenPathsChange={handleProjectQuickOpenPathsChange}
-                />
-              )}
+          {isAiWorkbenchActive ? (
+            <div className="velo-ai-workbench-host">
+              <AiSearchPanel
+                config={ai.config}
+                status={ai.status}
+                searchResponse={ai.searchResponse}
+                isSearching={ai.isSearching}
+                error={ai.error}
+                onClearError={ai.clearError}
+                onSearch={async (req) => {
+                  await ai.runSearch(req);
+                }}
+                onFindSimilar={async (targetPath, opts) => {
+                  await ai.findSimilar(targetPath, opts);
+                }}
+                onSearchByImageFile={async (file, opts) => {
+                  await ai.searchByImageFile(file, opts);
+                }}
+                onSearchClipboardImage={async (opts) => {
+                  await ai.searchClipboardImage(opts);
+                }}
+                onOpenHit={ai.openHit}
+                onCopyImage={async (hit) => {
+                  await handleCopyImage(hit.path);
+                }}
+                onRevealInFinder={(hit) => {
+                  handleRevealInFinder(hit.path);
+                }}
+                onOpenAiSettings={handleOpenAiSettings}
+                initialSimilarPath={aiInitialSimilarPath}
+              />
             </div>
-          </div>
-          {showInspector ? (
-            <PreviewInspector
-              path={activePreviewPath}
-              editors={availableEditors}
-              onClose={() => setInspectorOpen(false)}
-              onOpen={handleOpenPath}
-              onQuickLook={() => void toggleQuickLook()}
-              onRevealInFinder={handleRevealInFinder}
-              onOpenInEditor={handleOpenInEditor}
-              onOpenInTerminal={handleOpenInTerminal}
-              onCopyPath={handleCopyText}
-              onScopeDirectory={handleScopeDirectory}
-              onTrash={handleTrashFiles}
-              onTrashed={handleTrashed}
-              isPinned={isPrimarySelectedPinned}
-              onTogglePin={handleTogglePin}
-              onCopyImage={handleCopyImage}
-            />
-          ) : null}
+          ) : (
+            <>
+              <div className="velo-workbench-main">
+                <div className={resultsContainerClassName} style={containerStyle}>
+                  {activeTab === 'events' ? (
+                    <FSEventsPanel
+                      ref={eventsPanelRef}
+                      events={filteredEvents}
+                      onResizeStart={onEventResizeStart}
+                      onContextMenu={handleEventsContextMenu}
+                      onHeaderContextMenu={showEventsHeaderContextMenu}
+                      searchQuery={eventFilterQuery}
+                      caseInsensitive={!caseSensitive}
+                    />
+                  ) : showQuickHome ? (
+                    <QuickHomePanel
+                      recentFiles={recentFiles}
+                      pinnedItems={pinnedItems}
+                      quickScopes={quickScopes}
+                      savedSearches={savedSearches}
+                      scannedFiles={scannedFiles}
+                      onOpenFile={handleOpenPath}
+                      onRevealInFinder={handleRevealInFinder}
+                      onScopeDirectory={handleScopeDirectory}
+                      onApplyPreset={(q, dir) =>
+                        handleApplyQueryFromBar(q, { directoryQuery: dir })
+                      }
+                      onBrowseAllFiles={handleBrowseAllFiles}
+                      onTogglePin={handleTogglePin}
+                    />
+                  ) : (
+                    <FilesTabContent
+                      headerRef={headerRef}
+                      onResizeStart={onResizeStart}
+                      onHeaderContextMenu={showFilesHeaderContextMenu}
+                      displayState={displayState}
+                      searchErrorMessage={searchErrorMessage}
+                      currentQuery={currentQuery}
+                      currentDirectoryQuery={currentDirectoryQuery}
+                      virtualListRef={virtualListRef}
+                      results={effectiveResults}
+                      dataResultsVersion={resultsVersion}
+                      displayedResultsVersion={effectiveResultsVersion}
+                      rowHeight={effectiveRowHeight}
+                      overscan={OVERSCAN_ROW_COUNT}
+                      renderRow={renderRow}
+                      onScrollSync={handleHorizontalSync}
+                      sortState={sortState}
+                      onSortToggle={handleSortToggle}
+                      sortDisabled={sortButtonsDisabled}
+                      sortDisabledTooltip={sortDisabledTooltip}
+                      viewMode={layoutMode === 'launcher' ? 'list' : viewMode}
+                      hideColumnHeader={layoutMode === 'launcher'}
+                      selectedIndices={selectedIndexSet}
+                      activeIndex={activeRowIndex}
+                      selectedPathsForDrag={selectedPaths}
+                      onGridSelect={handleRowSelect}
+                      onGridOpen={handleOpenPath}
+                      onGridContextMenu={handleRowContextMenu}
+                      onGridItemsResolved={setGridResolvedItems}
+                      deferGridFetch={isSmartRankingPending}
+                      onScopeDirectory={handleScopeDirectory}
+                      onOpenInTerminal={handleOpenInTerminal}
+                      onCopyPaths={(paths) => void handleCopyPaths(paths)}
+                      onProjectQuickOpenPathsChange={handleProjectQuickOpenPathsChange}
+                    />
+                  )}
+                </div>
+              </div>
+              {showInspector ? (
+                <PreviewInspector
+                  path={activePreviewPath}
+                  editors={availableEditors}
+                  onClose={() => setInspectorOpen(false)}
+                  onOpen={handleOpenPath}
+                  onQuickLook={() => void toggleQuickLook()}
+                  onRevealInFinder={handleRevealInFinder}
+                  onOpenInEditor={handleOpenInEditor}
+                  onOpenInTerminal={handleOpenInTerminal}
+                  onCopyPath={handleCopyText}
+                  onScopeDirectory={handleScopeDirectory}
+                  onTrash={handleTrashFiles}
+                  onTrashed={handleTrashed}
+                  isPinned={isPrimarySelectedPinned}
+                  onTogglePin={handleTogglePin}
+                  onCopyImage={handleCopyImage}
+                  onFindSimilarImage={
+                    canFindSimilarFromPreview ? handleFindSimilarFromPreview : undefined
+                  }
+                />
+              ) : null}
+            </>
+          )}
         </div>
 
         {layoutMode === 'launcher' ? (
@@ -1786,7 +1968,9 @@ function App() {
 
       <PreferencesOverlay
         open={isPreferencesOpen}
-        onClose={closePreferences}
+        onClose={handleClosePreferences}
+        initialSection={preferencesInitialSection}
+        aiSectionProps={aiSettingsSectionProps}
         sortThreshold={sortThreshold}
         defaultSortThreshold={DEFAULT_SORTABLE_RESULT_THRESHOLD}
         onSortThresholdChange={setSortThreshold}

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { getWatchRootValidation, isPathInputValid } from '../utils/watchRoot';
 import ThemeSwitcher from './ThemeSwitcher';
 import LanguageSwitcher from './LanguageSwitcher';
+import { AiSettingsSection, type AiSettingsSectionProps } from './AiSettingsSection';
 import type { ViewMode } from '../types/velo';
 import type { UpdateInfo, UpdaterStatus } from '../hooks/useUpdater';
 import authorAvatarImg from '../assets/author-avatar.webp';
@@ -76,20 +77,30 @@ export type PreferencesOverlayProps = {
   updaterError?: string | null;
   onCheckForUpdates?: () => Promise<void> | void;
   onInstallUpdate?: () => Promise<void> | void;
+  aiSectionProps?: AiSettingsSectionProps;
+  initialSection?: PreferencesSectionId;
 };
 
-type SectionId = 'general' | 'search' | 'indexing' | 'shortcuts' | 'about';
+export type PreferencesSectionId = 'general' | 'search' | 'indexing' | 'ai' | 'shortcuts' | 'about';
+type SectionId = PreferencesSectionId;
 
 type ShortcutFeedback = {
   kind: 'success' | 'error';
   message: string;
 } | null;
 
-const SECTION_ORDER: readonly SectionId[] = ['general', 'search', 'indexing', 'shortcuts', 'about'];
+const SECTION_ORDER: readonly SectionId[] = [
+  'general',
+  'search',
+  'indexing',
+  'ai',
+  'shortcuts',
+  'about',
+];
 const AUTHOR_X_URL = 'https://x.com/waterxig';
 const AUTHOR_GITHUB_URL = 'https://github.com/linghuaart';
 const UPSTREAM_CARDINAL_URL = 'https://github.com/cardisoft/cardinal';
-const CURRENT_APP_VERSION = 'v1.3.0';
+const CURRENT_APP_VERSION = 'v2.0.0';
 const SORT_LIMIT_PRESETS: readonly number[] = [5000, 20000, 50000, 100000];
 const IGNORE_PATH_PRESETS: readonly string[] = [
   '~/Library/Caches',
@@ -406,6 +417,13 @@ function SectionIcon({ id }: { id: SectionId }): React.JSX.Element {
           <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
         </svg>
       );
+    case 'ai':
+      return (
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 2.2l1.35 3.65L13 7.2l-3.65 1.35L8 12.2l-1.35-3.65L3 7.2l3.65-1.35L8 2.2z" />
+          <path d="M12.6 11.2l.45 1.15 1.15.45-1.15.45-.45 1.15-.45-1.15-1.15-.45 1.15-.45.45-1.15z" />
+        </svg>
+      );
     case 'shortcuts':
       return (
         <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -476,6 +494,8 @@ export function PreferencesOverlay({
   updaterError = null,
   onCheckForUpdates,
   onInstallUpdate,
+  aiSectionProps,
+  initialSection,
 }: PreferencesOverlayProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const [thresholdInput, setThresholdInput] = useState<string>(() => sortThreshold.toString());
@@ -501,6 +521,7 @@ export function PreferencesOverlay({
     general: null,
     search: null,
     indexing: null,
+    ai: null,
     shortcuts: null,
     about: null,
   });
@@ -685,6 +706,16 @@ export function PreferencesOverlay({
       manualScrollTimerRef.current = null;
     }, 360);
   }, []);
+
+  useEffect(() => {
+    if (!open || !initialSection) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      scrollToSection(initialSection);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [initialSection, open, scrollToSection]);
 
   const commitThreshold = useCallback(() => {
     const numericText = thresholdInput.replace(/[^\d]/g, '');
@@ -933,7 +964,7 @@ export function PreferencesOverlay({
           </div>
 
           <nav className="velo-prefs-nav">
-            {SECTION_ORDER.map((id) => {
+            {SECTION_ORDER.filter((id) => id !== 'ai' || Boolean(aiSectionProps)).map((id) => {
               const isActive = activeSection === id;
               return (
                 <button
@@ -947,13 +978,22 @@ export function PreferencesOverlay({
                     <SectionIcon id={id} />
                   </span>
                   <span className="velo-prefs-nav__label">
-                    {t(`velo.preferences.sections.${id}`)}
+                    {id === 'ai'
+                      ? t('velo.preferences.sections.ai', { defaultValue: 'AI 语义扩展' })
+                      : t(`velo.preferences.sections.${id}`)}
                   </span>
                   {id === 'about' && hasUpdateAvailable ? (
                     <span
                       className="velo-prefs-nav__badge"
                       aria-label={t('velo.preferences.updater.availableBadge')}
                       title={t('velo.preferences.updater.availableBadge')}
+                    />
+                  ) : null}
+                  {id === 'ai' && aiSectionProps?.config.enabled ? (
+                    <span
+                      className="velo-prefs-nav__badge velo-prefs-nav__badge--ai"
+                      aria-label="AI 已启用"
+                      title="AI 语义扩展已启用"
                     />
                   ) : null}
                 </button>
@@ -1710,6 +1750,25 @@ export function PreferencesOverlay({
                 )}
               </div>
             </section>
+
+            {/* 3.5. Optional AI Multimodal Add-on */}
+            {aiSectionProps ? (
+              <section
+                ref={(el) => {
+                  sectionRefs.current.ai = el;
+                }}
+                id="velo-prefs-ai"
+                className="velo-prefs-section"
+              >
+                <header className="velo-prefs-section__header">
+                  <h2 className="velo-prefs-section__title">
+                    {t('ai.settings.tabTitle', { defaultValue: 'AI 语义扩展' })} (
+                    {t('ai.toggle.optInBadge', { defaultValue: '可选' })})
+                  </h2>
+                </header>
+                <AiSettingsSection {...aiSectionProps} />
+              </section>
+            ) : null}
 
             {/* 4. Shortcuts & Syntax */}
             <section

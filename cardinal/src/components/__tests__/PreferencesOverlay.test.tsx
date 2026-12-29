@@ -203,4 +203,42 @@ describe('PreferencesOverlay', () => {
 
     expect(screen.queryByText('velo.preferences.mcp.title')).toBeNull();
   });
+
+  it('renders the optional AI Multimodal settings section when aiSectionProps is provided', () => {
+    render(
+      <PreferencesOverlay
+        {...baseProps}
+        aiSectionProps={{
+          config: {
+            enabled: false,
+            mirror: 'huggingface',
+            custom_llama_path: null,
+            indexed_folders: [],
+            excluded_patterns: [],
+            code_folders: [],
+            enable_ocr: true,
+            enable_media_audio_video: true,
+            mrl_dim: 768,
+            idle_unload_secs: 120,
+          },
+          status: null,
+          downloadProgress: null,
+          indexProgress: null,
+          onToggleEnabled: vi.fn(),
+          onUpdateConfig: vi.fn(),
+          onDownloadModels: vi.fn(),
+          onCancelDownload: vi.fn(),
+          onDeleteModels: vi.fn(),
+          onPickFolders: vi.fn().mockResolvedValue([]),
+          onStartIndex: vi.fn(),
+          onPauseIndex: vi.fn(),
+          onResumeIndex: vi.fn(),
+          onCancelIndex: vi.fn(),
+          onClearIndex: vi.fn(),
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/启用 AI 多模态语义扩展/)).toBeInTheDocument();
+  });
 });

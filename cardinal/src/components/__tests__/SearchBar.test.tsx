@@ -197,4 +197,64 @@ describe('SearchBar', () => {
     expect(onDirectoryKeyDown).toHaveBeenCalledTimes(1);
     expect(document.activeElement).not.toBe(queryInput);
   });
+
+  it('hides the AI mode toggle by default and switches modes when enabled', () => {
+    const { rerender } = render(
+      <SearchBar
+        inputRef={createRef<HTMLInputElement>()}
+        placeholder="Search"
+        ariaLabel="Search input"
+        value=""
+        onChange={vi.fn()}
+        onKeyDown={vi.fn()}
+        directoryScopeEnabled={true}
+        directoryScopeOpen={false}
+        directoryScopeLabel="Folder scope"
+        directoryPlaceholder="Folder"
+        directoryValue=""
+        onToggleDirectoryScope={vi.fn()}
+        onDirectoryChange={vi.fn()}
+        onDirectoryKeyDown={vi.fn()}
+        caseSensitive={false}
+        onToggleCaseSensitive={vi.fn()}
+        caseSensitiveLabel="Case sensitive"
+        onFocus={vi.fn()}
+        onBlur={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('tab', { name: 'AI 多模态' })).toBeNull();
+
+    const onSearchModeChange = vi.fn();
+    rerender(
+      <SearchBar
+        inputRef={createRef<HTMLInputElement>()}
+        placeholder="Search"
+        ariaLabel="Search input"
+        value=""
+        onChange={vi.fn()}
+        onKeyDown={vi.fn()}
+        directoryScopeEnabled={true}
+        directoryScopeOpen={false}
+        directoryScopeLabel="Folder scope"
+        directoryPlaceholder="Folder"
+        directoryValue=""
+        onToggleDirectoryScope={vi.fn()}
+        onDirectoryChange={vi.fn()}
+        onDirectoryKeyDown={vi.fn()}
+        caseSensitive={false}
+        onToggleCaseSensitive={vi.fn()}
+        caseSensitiveLabel="Case sensitive"
+        onFocus={vi.fn()}
+        onBlur={vi.fn()}
+        showAiModeToggle={true}
+        searchMode="fast"
+        onSearchModeChange={onSearchModeChange}
+      />,
+    );
+
+    const aiTab = screen.getByRole('tab', { name: 'AI 多模态' });
+    fireEvent.click(aiTab);
+    expect(onSearchModeChange).toHaveBeenCalledWith('ai');
+  });
 });
