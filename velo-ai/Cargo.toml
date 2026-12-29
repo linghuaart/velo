@@ -1,0 +1,21 @@
+[package]
+name = "velo-ai"
+version = "0.1.0"
+edition = "2024"
+description = "Core local multimodal AI search engine for Velo 2.0 (SQLite + FTS5 + fp16 vector search + Lab color extraction)"
+
+[dependencies]
+anyhow = "1.0"
+half = "2.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+parking_lot = "0.12"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tracing = "0.1"
+walkdir = "2.5"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27"
