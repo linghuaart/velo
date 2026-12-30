@@ -23,7 +23,8 @@ if (isFdaGuideView) {
   });
 } else {
   void (async () => {
-    await import('./i18n/config');
+    const { i18nReady } = await import('./i18n/config');
+    await i18nReady;
     const [
       { default: App },
       { initializeAppMenu },

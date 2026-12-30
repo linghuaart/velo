@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useRef, useCallback, useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import './App.css';
@@ -6,9 +6,7 @@ import './styles/velo.css';
 import { FileRow } from './components/FileRow';
 import { SearchBar } from './components/SearchBar';
 import { FilesTabContent } from './components/FilesTabContent';
-import { PermissionOverlay } from './components/PermissionOverlay';
-import PreferencesOverlay, { type PreferencesSectionId } from './components/PreferencesOverlay';
-import { AiWorkbenchShell } from './components/AiWorkbenchShell';
+import type { PreferencesSectionId } from './components/PreferencesOverlay';
 import type { AiSettingsSectionProps } from './components/AiSettingsSection';
 import type { AiSearchHit, AiSearchRequest, FileModality } from './types/ai';
 import type {
@@ -19,8 +17,18 @@ import type {
 import StatusBar from './components/StatusBar';
 import { VeloFilterBar } from './components/VeloFilterBar';
 import { PreviewInspector } from './components/PreviewInspector';
-import { CommandPalette } from './components/CommandPalette';
 import { QuickHomePanel } from './components/QuickHomePanel';
+
+const LazyPermissionOverlay = lazy(() =>
+  import('./components/PermissionOverlay').then((m) => ({ default: m.PermissionOverlay })),
+);
+const LazyPreferencesOverlay = lazy(() => import('./components/PreferencesOverlay'));
+const LazyAiWorkbenchShell = lazy(() =>
+  import('./components/AiWorkbenchShell').then((m) => ({ default: m.AiWorkbenchShell })),
+);
+const LazyCommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
 import type { NodeInfoResponse, SearchResultItem } from './types/search';
 import type { ResultsSummaryPayload } from './types/ipc';
 import type { SlabIndex } from './types/slab';
@@ -1857,46 +1865,48 @@ function App() {
         <div className="velo-workbench-body">
           {isAiWorkbenchActive ? (
             <div className="velo-ai-workbench-host">
-              <AiWorkbenchShell
-                config={ai.config}
-                status={ai.status}
-                searchResponse={ai.searchResponse}
-                browseResponse={ai.browseResponse}
-                insights={ai.insights}
-                clustersResponse={ai.clustersResponse}
-                visualMapResponse={ai.visualMapResponse}
-                indexProgress={ai.indexProgress}
-                isSearching={ai.isSearching}
-                isBrowsing={ai.isBrowsing}
-                isLoadingInsights={ai.isLoadingInsights}
-                isLoadingClusters={ai.isLoadingClusters}
-                isLoadingMap={ai.isLoadingMap}
-                isRetryingFailed={ai.isRetryingFailed}
-                error={ai.error}
-                onClearError={ai.clearError}
-                onSearch={handleAiSearch}
-                onBrowseAssets={handleAiBrowseAssets}
-                onRefreshInsights={handleAiRefreshInsights}
-                onLoadClusters={handleAiLoadClusters}
-                onLoadVisualMap={handleAiLoadVisualMap}
-                onRetryFailed={handleAiRetryFailed}
-                onFindSimilar={handleAiFindSimilar}
-                onSearchByImageFile={handleAiSearchByImageFile}
-                onSearchClipboardImage={handleAiSearchClipboardImage}
-                onOpenHit={ai.openHit}
-                onQuickLook={handleAiQuickLook}
-                onCopyImage={handleAiCopyImage}
-                onRevealInFinder={handleAiRevealInFinder}
-                onSaveAnnotation={async (path, payload) =>
-                  Boolean(await ai.setAnnotation(path, payload))
-                }
-                onBatchAddTag={ai.batchAddTag}
-                onOpenAiSettings={handleOpenAiSettings}
-                onStartIndex={ai.startIndex}
-                onPauseIndex={ai.pauseIndex}
-                onResumeIndex={ai.resumeIndex}
-                initialSimilarPath={aiInitialSimilarPath}
-              />
+              <Suspense fallback={null}>
+                <LazyAiWorkbenchShell
+                  config={ai.config}
+                  status={ai.status}
+                  searchResponse={ai.searchResponse}
+                  browseResponse={ai.browseResponse}
+                  insights={ai.insights}
+                  clustersResponse={ai.clustersResponse}
+                  visualMapResponse={ai.visualMapResponse}
+                  indexProgress={ai.indexProgress}
+                  isSearching={ai.isSearching}
+                  isBrowsing={ai.isBrowsing}
+                  isLoadingInsights={ai.isLoadingInsights}
+                  isLoadingClusters={ai.isLoadingClusters}
+                  isLoadingMap={ai.isLoadingMap}
+                  isRetryingFailed={ai.isRetryingFailed}
+                  error={ai.error}
+                  onClearError={ai.clearError}
+                  onSearch={handleAiSearch}
+                  onBrowseAssets={handleAiBrowseAssets}
+                  onRefreshInsights={handleAiRefreshInsights}
+                  onLoadClusters={handleAiLoadClusters}
+                  onLoadVisualMap={handleAiLoadVisualMap}
+                  onRetryFailed={handleAiRetryFailed}
+                  onFindSimilar={handleAiFindSimilar}
+                  onSearchByImageFile={handleAiSearchByImageFile}
+                  onSearchClipboardImage={handleAiSearchClipboardImage}
+                  onOpenHit={ai.openHit}
+                  onQuickLook={handleAiQuickLook}
+                  onCopyImage={handleAiCopyImage}
+                  onRevealInFinder={handleAiRevealInFinder}
+                  onSaveAnnotation={async (path, payload) =>
+                    Boolean(await ai.setAnnotation(path, payload))
+                  }
+                  onBatchAddTag={ai.batchAddTag}
+                  onOpenAiSettings={handleOpenAiSettings}
+                  onStartIndex={ai.startIndex}
+                  onPauseIndex={ai.pauseIndex}
+                  onResumeIndex={ai.resumeIndex}
+                  initialSimilarPath={aiInitialSimilarPath}
+                />
+              </Suspense>
             </div>
           ) : (
             <>
@@ -2071,126 +2081,136 @@ function App() {
         )}
       </main>
 
-      <CommandPalette
-        open={commandPaletteOpen}
-        onClose={closeCommandPalette}
-        selectedPaths={activeSelectedPaths}
-        initialTrashConfirmPaths={paletteTrashPaths}
-        editors={availableEditors}
-        viewMode={viewMode}
-        layoutMode={layoutMode}
-        inspectorOpen={inspectorOpen}
-        themePreference={themePreference}
-        savedSearches={savedSearches}
-        currentQuery={searchInputValue}
-        onOpenFiles={(paths) => paths.forEach((p) => handleOpenPath(p))}
-        onQuickLook={() => void toggleQuickLook()}
-        onRevealInFinder={handleRevealInFinder}
-        onOpenInTerminal={handleOpenInTerminal}
-        onOpenInEditor={handleOpenInEditor}
-        onCopyFiles={handleCopyFiles}
-        onCopyText={handleCopyText}
-        onCopyImage={(path) => void handleCopyImage(path)}
-        isPrimarySelectedPinned={isPrimarySelectedPinned}
-        onTogglePin={handleTogglePin}
-        cleanModeEnabled={searchPrefs.cleanModeEnabled}
-        onToggleCleanMode={() => setCleanModeEnabled(!searchPrefs.cleanModeEnabled)}
-        onTrashFiles={handleTrashFiles}
-        onTrashed={handleTrashed}
-        onToggleLayoutMode={() =>
-          setLayoutMode((prev) => (prev === 'workbench' ? 'launcher' : 'workbench'))
-        }
-        onToggleViewMode={() =>
-          setViewMode((prev) =>
-            prev === 'list' ? 'grid' : prev === 'grid' ? 'projects' : 'list',
-          )
-        }
-        onToggleInspector={() => setInspectorOpen((prev) => !prev)}
-        onSetTheme={handleSetTheme}
-        onApplyPreset={(q, dir) => handleApplyQueryFromBar(q, { directoryQuery: dir })}
-        onSaveCurrentSearch={handleSaveSearch}
-        onRequestRescan={requestRescan}
-        onOpenPreferences={openPreferences}
-      />
+      {commandPaletteOpen ? (
+        <Suspense fallback={null}>
+          <LazyCommandPalette
+            open={commandPaletteOpen}
+            onClose={closeCommandPalette}
+            selectedPaths={activeSelectedPaths}
+            initialTrashConfirmPaths={paletteTrashPaths}
+            editors={availableEditors}
+            viewMode={viewMode}
+            layoutMode={layoutMode}
+            inspectorOpen={inspectorOpen}
+            themePreference={themePreference}
+            savedSearches={savedSearches}
+            currentQuery={searchInputValue}
+            onOpenFiles={(paths) => paths.forEach((p) => handleOpenPath(p))}
+            onQuickLook={() => void toggleQuickLook()}
+            onRevealInFinder={handleRevealInFinder}
+            onOpenInTerminal={handleOpenInTerminal}
+            onOpenInEditor={handleOpenInEditor}
+            onCopyFiles={handleCopyFiles}
+            onCopyText={handleCopyText}
+            onCopyImage={(path) => void handleCopyImage(path)}
+            isPrimarySelectedPinned={isPrimarySelectedPinned}
+            onTogglePin={handleTogglePin}
+            cleanModeEnabled={searchPrefs.cleanModeEnabled}
+            onToggleCleanMode={() => setCleanModeEnabled(!searchPrefs.cleanModeEnabled)}
+            onTrashFiles={handleTrashFiles}
+            onTrashed={handleTrashed}
+            onToggleLayoutMode={() =>
+              setLayoutMode((prev) => (prev === 'workbench' ? 'launcher' : 'workbench'))
+            }
+            onToggleViewMode={() =>
+              setViewMode((prev) =>
+                prev === 'list' ? 'grid' : prev === 'grid' ? 'projects' : 'list',
+              )
+            }
+            onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+            onSetTheme={handleSetTheme}
+            onApplyPreset={(q, dir) => handleApplyQueryFromBar(q, { directoryQuery: dir })}
+            onSaveCurrentSearch={handleSaveSearch}
+            onRequestRescan={requestRescan}
+            onOpenPreferences={openPreferences}
+          />
+        </Suspense>
+      ) : null}
 
-      <PreferencesOverlay
-        open={isPreferencesOpen}
-        onClose={handleClosePreferences}
-        initialSection={preferencesInitialSection}
-        aiSectionProps={aiSettingsSectionProps}
-        sortThreshold={sortThreshold}
-        defaultSortThreshold={DEFAULT_SORTABLE_RESULT_THRESHOLD}
-        onSortThresholdChange={setSortThreshold}
-        trayIconEnabled={trayIconEnabled}
-        onTrayIconEnabledChange={setTrayIconEnabled}
-        watchRoot={watchRoot ?? defaultWatchRoot}
-        defaultWatchRoot={defaultWatchRoot}
-        onWatchConfigChange={handleWatchConfigChange}
-        ignorePaths={ignorePaths}
-        defaultIgnorePaths={defaultIgnorePaths}
-        includePaths={includePaths}
-        defaultIncludePaths={defaultIncludePaths}
-        onReset={handleResetAllPreferences}
-        themeResetToken={preferencesResetToken}
-        pinyinEnabled={searchPrefs.pinyinEnabled}
-        onPinyinEnabledChange={setPinyinEnabled}
-        hideOnOpen={searchPrefs.hideOnOpen}
-        onHideOnOpenChange={setHideOnOpen}
-        clearOnQuickLaunch={searchPrefs.clearOnQuickLaunch}
-        onClearOnQuickLaunchChange={setClearOnQuickLaunch}
-        preferredEditor={searchPrefs.preferredEditor}
-        onPreferredEditorChange={setPreferredEditor}
-        availableEditors={availableEditors}
-        layoutMode={layoutMode}
-        onLayoutModeChange={setLayoutMode}
-        launchInLauncherMode={searchPrefs.launchInLauncherMode}
-        onLaunchInLauncherModeChange={setLaunchInLauncherMode}
-        cleanModeEnabled={searchPrefs.cleanModeEnabled}
-        onCleanModeEnabledChange={setCleanModeEnabled}
-        viewMode={viewMode}
-        onViewModeChange={setViewMode}
-        quickLaunchShortcut={searchPrefs.quickLaunchShortcut}
-        defaultQuickLaunchShortcut={defaultSearchPrefs.quickLaunchShortcut}
-        onQuickLaunchShortcutChange={handleQuickLaunchShortcutChange}
-        scannedFiles={scannedFiles}
-        lifecycleState={lifecycleState}
-        onRequestRescan={requestRescan}
-        onTrySyntaxExample={handleTrySyntaxExample}
-        smartRankingEnabled={searchPrefs.smartRankingEnabled}
-        onSmartRankingEnabledChange={setSmartRankingEnabled}
-        quickHomeEnabled={searchPrefs.quickHomeEnabled}
-        onQuickHomeEnabledChange={setQuickHomeEnabled}
-        cacheInfo={cacheInfo}
-        onRefreshCacheInfo={refreshCacheInfo}
-        onColdRebuildCache={handleColdRebuildCache}
-        updaterStatus={updater.status}
-        updaterInfo={updater.updateInfo}
-        updaterProgress={updater.progress}
-        updaterError={updater.error}
-        onCheckForUpdates={() => updater.checkForUpdates({ silent: false })}
-        onInstallUpdate={updater.installAndRelaunch}
-        fullDiskAccessStatus={fullDiskAccessStatus}
-        onOpenFullDiskAccessGuide={reopenPermissionGuide}
-      />
+      {isPreferencesOpen ? (
+        <Suspense fallback={null}>
+          <LazyPreferencesOverlay
+            open={isPreferencesOpen}
+            onClose={handleClosePreferences}
+            initialSection={preferencesInitialSection}
+            aiSectionProps={aiSettingsSectionProps}
+            sortThreshold={sortThreshold}
+            defaultSortThreshold={DEFAULT_SORTABLE_RESULT_THRESHOLD}
+            onSortThresholdChange={setSortThreshold}
+            trayIconEnabled={trayIconEnabled}
+            onTrayIconEnabledChange={setTrayIconEnabled}
+            watchRoot={watchRoot ?? defaultWatchRoot}
+            defaultWatchRoot={defaultWatchRoot}
+            onWatchConfigChange={handleWatchConfigChange}
+            ignorePaths={ignorePaths}
+            defaultIgnorePaths={defaultIgnorePaths}
+            includePaths={includePaths}
+            defaultIncludePaths={defaultIncludePaths}
+            onReset={handleResetAllPreferences}
+            themeResetToken={preferencesResetToken}
+            pinyinEnabled={searchPrefs.pinyinEnabled}
+            onPinyinEnabledChange={setPinyinEnabled}
+            hideOnOpen={searchPrefs.hideOnOpen}
+            onHideOnOpenChange={setHideOnOpen}
+            clearOnQuickLaunch={searchPrefs.clearOnQuickLaunch}
+            onClearOnQuickLaunchChange={setClearOnQuickLaunch}
+            preferredEditor={searchPrefs.preferredEditor}
+            onPreferredEditorChange={setPreferredEditor}
+            availableEditors={availableEditors}
+            layoutMode={layoutMode}
+            onLayoutModeChange={setLayoutMode}
+            launchInLauncherMode={searchPrefs.launchInLauncherMode}
+            onLaunchInLauncherModeChange={setLaunchInLauncherMode}
+            cleanModeEnabled={searchPrefs.cleanModeEnabled}
+            onCleanModeEnabledChange={setCleanModeEnabled}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            quickLaunchShortcut={searchPrefs.quickLaunchShortcut}
+            defaultQuickLaunchShortcut={defaultSearchPrefs.quickLaunchShortcut}
+            onQuickLaunchShortcutChange={handleQuickLaunchShortcutChange}
+            scannedFiles={scannedFiles}
+            lifecycleState={lifecycleState}
+            onRequestRescan={requestRescan}
+            onTrySyntaxExample={handleTrySyntaxExample}
+            smartRankingEnabled={searchPrefs.smartRankingEnabled}
+            onSmartRankingEnabledChange={setSmartRankingEnabled}
+            quickHomeEnabled={searchPrefs.quickHomeEnabled}
+            onQuickHomeEnabledChange={setQuickHomeEnabled}
+            cacheInfo={cacheInfo}
+            onRefreshCacheInfo={refreshCacheInfo}
+            onColdRebuildCache={handleColdRebuildCache}
+            updaterStatus={updater.status}
+            updaterInfo={updater.updateInfo}
+            updaterProgress={updater.progress}
+            updaterError={updater.error}
+            onCheckForUpdates={() => updater.checkForUpdates({ silent: false })}
+            onInstallUpdate={updater.installAndRelaunch}
+            fullDiskAccessStatus={fullDiskAccessStatus}
+            onOpenFullDiskAccessGuide={reopenPermissionGuide}
+          />
+        </Suspense>
+      ) : null}
       {toastMessage ? (
         <div className="velo-toast" role="status" aria-live="polite">
           {toastMessage}
         </div>
       ) : null}
       {showFullDiskAccessOverlay && (
-        <PermissionOverlay
-          title={t('app.fullDiskAccess.title')}
-          description={t('app.fullDiskAccess.description')}
-          steps={permissionSteps}
-          statusMessage={overlayStatusMessage}
-          onRequestPermission={requestFullDiskAccessPermission}
-          disabled={isCheckingFullDiskAccess}
-          actionLabel={openSettingsLabel}
-          appBundlePath={appBundlePath}
-          onRevealAppInFinder={handleRevealInFinder}
-          onSkipToPersonalMode={skipToPersonalMode}
-          onClose={skipToPersonalMode}
-        />
+        <Suspense fallback={null}>
+          <LazyPermissionOverlay
+            title={t('app.fullDiskAccess.title')}
+            description={t('app.fullDiskAccess.description')}
+            steps={permissionSteps}
+            statusMessage={overlayStatusMessage}
+            onRequestPermission={requestFullDiskAccessPermission}
+            disabled={isCheckingFullDiskAccess}
+            actionLabel={openSettingsLabel}
+            appBundlePath={appBundlePath}
+            onRevealAppInFinder={handleRevealInFinder}
+            onSkipToPersonalMode={skipToPersonalMode}
+            onClose={skipToPersonalMode}
+          />
+        </Suspense>
       )}
     </>
   );
