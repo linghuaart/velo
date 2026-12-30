@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Image } from '@tauri-apps/api/image';
 import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
 import { TrayIcon, type TrayIconOptions } from '@tauri-apps/api/tray';
-import i18n from './i18n/config';
+import i18n, { ensureLocaleLoaded } from './i18n/config';
 import { getStoredQuickLaunchShortcut } from './utils/globalShortcuts';
 
 const TRAY_ID = 'velo.tray';
@@ -48,6 +48,7 @@ export async function refreshTrayMenu(): Promise<void> {
   if (!trayIcon) {
     return;
   }
+  await ensureLocaleLoaded(i18n.language);
   try {
     const openItem = await MenuItem.new({
       id: 'tray.open',

@@ -2,7 +2,7 @@ import { getName } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import i18n from './i18n/config';
+import i18n, { ensureLocaleLoaded } from './i18n/config';
 import { openPreferences } from './utils/openPreferences';
 
 const HELP_UPDATES_URL = 'https://github.com/linghuaart/velo/releases';
@@ -18,6 +18,7 @@ export function initializeAppMenu(): Promise<void> {
 }
 
 async function buildAppMenu(): Promise<void> {
+  await ensureLocaleLoaded(i18n.language);
   const name = (await getName().catch(() => null)) ?? 'Velo';
   const aboutItem = await PredefinedMenuItem.new({
     item: { About: null },

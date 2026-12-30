@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { LANGUAGE_OPTIONS, normalizeLanguageTag } from '../i18n/config';
+import { ensureLocaleLoaded, LANGUAGE_OPTIONS, normalizeLanguageTag } from '../i18n/config';
 
 type LanguageSwitcherProps = {
   className: string;
@@ -11,7 +11,7 @@ const LanguageSwitcher = ({ className }: LanguageSwitcherProps): React.JSX.Eleme
 
   const handleChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const nextLang = event.target.value;
-    void i18n.changeLanguage(nextLang);
+    void ensureLocaleLoaded(nextLang).then(() => i18n.changeLanguage(nextLang));
   };
 
   const currentCode = normalizeLanguageTag(i18n.language);
