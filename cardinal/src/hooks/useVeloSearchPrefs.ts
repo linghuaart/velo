@@ -6,6 +6,8 @@ import {
   QUICK_LAUNCH_SHORTCUT_STORAGE_KEY,
 } from '../utils/globalShortcuts';
 
+import { getStorage } from '../utils/shared';
+
 export const VELO_SEARCH_PREFS_STORAGE_KEY = 'velo.searchPreferences';
 
 export const DEFAULT_VELO_SEARCH_PREFS: VeloSearchPreferences = {
@@ -18,17 +20,6 @@ export const DEFAULT_VELO_SEARCH_PREFS: VeloSearchPreferences = {
   quickHomeEnabled: true,
   cleanModeEnabled: true,
   launchInLauncherMode: false,
-};
-
-const getStorage = (): Storage | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 };
 
 const readStoredPrefs = (): VeloSearchPreferences => {

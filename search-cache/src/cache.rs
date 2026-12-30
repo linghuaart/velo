@@ -926,19 +926,6 @@ impl SearchCache {
         })
     }
 
-    // `Self::scan_path_nonrecursive`function returns index of the constructed node.
-    // - If path is not under the watch root, None is returned.
-    // - Procedure contains metadata fetching, if metadata fetching failed, None is returned.
-    #[allow(dead_code)]
-    fn scan_path_nonrecursive(&mut self, path: &Path) -> Option<SlabIndex> {
-        // Ensure path is under the watch root
-        if path.symlink_metadata().err().map(|e| e.kind()) == Some(ErrorKind::NotFound) {
-            self.remove_node_path(path);
-            return None;
-        };
-        Some(self.create_node_chain(path))
-    }
-
     pub fn walk_data<'p>(
         &self,
         phantom1: &'p mut PathBuf,

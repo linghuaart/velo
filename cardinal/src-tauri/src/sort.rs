@@ -185,8 +185,6 @@ struct SmartRankContext {
     downloads: Option<String>,
     library: Option<String>,
     library_caches: Option<String>,
-    #[allow(dead_code)]
-    library_app_support: Option<String>,
 }
 
 impl SmartRankContext {
@@ -201,7 +199,6 @@ impl SmartRankContext {
                 downloads: Some(format!("{home}/downloads")),
                 library: Some(format!("{home}/library")),
                 library_caches: Some(format!("{home}/library/caches")),
-                library_app_support: Some(format!("{home}/library/application support")),
                 home_dir: Some(home),
             },
             None => Self {
@@ -211,7 +208,6 @@ impl SmartRankContext {
                 downloads: None,
                 library: None,
                 library_caches: None,
-                library_app_support: None,
             },
         }
     }

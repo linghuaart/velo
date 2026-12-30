@@ -1,4 +1,5 @@
 import React from 'react';
+import { IconFolder16, IconGrid16, IconStar16 } from './icons';
 import type { SavedSearch } from '../types/velo';
 import type { FrecencyRecord } from '../utils/frecency';
 import { splitPath } from '../utils/path';
@@ -60,9 +61,7 @@ function isLikelyDirectory(filePath: string, baseName: string): boolean {
 function renderItemIcon(isDir: boolean): React.JSX.Element {
   if (isDir) {
     return (
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
-      </svg>
+      <IconFolder16 />
     );
   }
   return (
@@ -111,18 +110,11 @@ function renderScopeIcon(kind: string): React.JSX.Element {
     case 'applications':
     case 'apps':
       return (
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-          <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-          <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-          <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
-        </svg>
+        <IconGrid16 />
       );
     default:
       return (
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
-        </svg>
+        <IconFolder16 />
       );
   }
 }
@@ -260,9 +252,7 @@ export function QuickHomePanel({
                                 onTogglePin(item.path);
                               }}
                             >
-                              <svg viewBox="0 0 16 16" aria-hidden="true">
-                                <path d="M8 2.2l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57L8 2.2z" />
-                              </svg>
+                              <IconStar16 />
                             </button>
                           ) : null}
                         </li>
@@ -325,9 +315,7 @@ export function QuickHomePanel({
                                 onTogglePin(record.path);
                               }}
                             >
-                              <svg viewBox="0 0 16 16" aria-hidden="true">
-                                <path d="M8 2.2l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57L8 2.2z" />
-                              </svg>
+                              <IconStar16 />
                             </button>
                           ) : null}
                         </li>

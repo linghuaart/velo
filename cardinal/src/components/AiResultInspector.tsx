@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IconImage24 } from './icons';
 import {
   AI_CRAFT_TAG_PRESETS,
   AI_MODALITY_LABELS,
   type AiSearchHit,
-  type FileModality,
-  type MatchSource,
 } from '../types/ai';
+import {
+  computeConfidencePct,
+  formatLocationLabel,
+  formatMatchSource,
+  hexEqual,
+  parentDirOf,
+} from '../utils/aiFormatters';
 import { AI_MODALITY_COLORS } from '../types/aiVisual';
 import { useAiSingleThumbnail } from '../hooks/useAiThumbnails';
 import { formatBytes } from '../utils/veloQueryFilters';
@@ -31,53 +37,6 @@ export type AiResultInspectorProps = {
   className?: string;
 };
 
-function formatTimestamp(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  if (hrs > 0) {
-    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function formatLocationLabel(hit: AiSearchHit): string | null {
-  if (hit.loc == null || !Number.isFinite(hit.loc)) return null;
-  if (hit.modality === 'pdf') {
-    const start = Math.max(1, Math.round(hit.loc));
-    const end = hit.loc_end != null && hit.loc_end > hit.loc ? Math.round(hit.loc_end) : null;
-    return end ? `第 ${start}–${end} 页` : `第 ${start} 页`;
-  }
-  if (hit.modality === 'audio' || hit.modality === 'video') {
-    const start = formatTimestamp(hit.loc);
-    const end =
-      hit.loc_end != null && hit.loc_end > hit.loc ? formatTimestamp(hit.loc_end) : null;
-    return end ? `${start}–${end}` : start;
-  }
-  if (hit.modality === 'code') {
-    const start = Math.max(1, Math.round(hit.loc));
-    const end = hit.loc_end != null && hit.loc_end > hit.loc ? Math.round(hit.loc_end) : null;
-    return end ? `L${start}–L${end}` : `L${start}`;
-  }
-  return null;
-}
-
-function formatMatchSource(source: MatchSource, modality: FileModality): string {
-  switch (source) {
-    case 'semantic':
-      return modality === 'image' ? '画面语义' : '语义匹配';
-    case 'visual_similar':
-      return '以图搜图';
-    case 'ocr':
-      return 'OCR 文字';
-    case 'color':
-      return '主色匹配';
-    case 'keyword':
-      return '关键词';
-  }
-}
-
 function formatDate(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '—';
   // Support both unix seconds and milliseconds transparently.
@@ -90,32 +49,13 @@ function formatDate(ts: number): string {
 }
 
 function computeConfidence(hit: AiSearchHit): number | null {
-  if (hit.cosine != null && Number.isFinite(hit.cosine)) {
-    return Math.round(Math.min(1, Math.max(0, hit.cosine)) * 100);
-  }
-  if (Number.isFinite(hit.score) && hit.score > 0) {
-    const normalized = hit.score <= 1 ? hit.score : Math.min(1, hit.score / 100);
-    return Math.round(normalized * 100);
-  }
-  return null;
-}
-
-function hexEqual(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (!a || !b) return false;
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
+  return computeConfidencePct(hit, { allowScaledScore: true });
 }
 
 function getFileExtension(filename: string): string {
   const dot = filename.lastIndexOf('.');
   if (dot <= 0 || dot === filename.length - 1) return 'FILE';
   return filename.slice(dot + 1, dot + 6).toUpperCase();
-}
-
-function parentDirOf(path: string): string | null {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  const idx = normalized.lastIndexOf('/');
-  if (idx <= 0) return null;
-  return normalized.slice(0, idx);
 }
 
 function computeMatchTierLabel(hit: AiSearchHit): { label: string; className: string } | null {
@@ -450,11 +390,7 @@ export function AiResultInspector({
             />
           ) : (
             <div className="velo-ai-inspector__placeholder">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2.5" />
-                <circle cx="8.5" cy="9.5" r="1.5" />
-                <path d="M21 15l-4.5-4.5L6 20" />
-              </svg>
+              <IconImage24 />
               <span>{getFileExtension(hit.filename)}</span>
             </div>
           )}

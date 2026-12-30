@@ -100,16 +100,6 @@ impl Default for AiConfig {
     }
 }
 
-impl AiConfig {
-    pub fn sanitized(mut self) -> Self {
-        self.mrl_dim = normalize_mrl_dim(self.mrl_dim);
-        if self.idle_unload_secs == 0 {
-            self.idle_unload_secs = 120;
-        }
-        self
-    }
-}
-
 /// Normalizes an MRL dimension request to one of the supported values: 768, 512, or 256.
 pub fn normalize_mrl_dim(dim: u16) -> u16 {
     match dim {
@@ -269,7 +259,7 @@ impl Default for AiBrowseRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AiBrowseResponse {
     pub hits: Vec<AiSearchHit>,
     pub total: usize,
@@ -310,7 +300,7 @@ pub struct FailedFileItem {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AiLibraryInsights {
     pub total_files: usize,
     pub indexed_files: usize,
@@ -345,7 +335,7 @@ pub struct AiSimilarCluster {
     pub members: Vec<AiSearchHit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AiClustersResponse {
     pub clusters: Vec<AiSimilarCluster>,
     pub total_clustered_files: usize,
@@ -394,7 +384,7 @@ pub struct AiVisualMapEdge {
     pub similarity: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AiVisualMapResponse {
     pub points: Vec<AiVisualMapPoint>,
     pub edges: Vec<AiVisualMapEdge>,

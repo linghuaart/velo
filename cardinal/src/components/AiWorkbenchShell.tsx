@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IconImage24 } from './icons';
 import {
   AI_COLOR_PRESETS,
   AI_DEFAULT_COLOR_TOLERANCE,
@@ -13,8 +14,14 @@ import {
   type AiSearchRequest,
   type AiSearchResponse,
   type FileModality,
-  type MatchSource,
 } from '../types/ai';
+import {
+  basenameOf,
+  computeConfidencePct,
+  formatLocationBadge,
+  formatMatchSource,
+  parentFolderName,
+} from '../utils/aiFormatters';
 import type {
   AiBrowseRequest,
   AiBrowseResponse,
@@ -149,62 +156,33 @@ function saveRecentQueries(items: readonly string[]): void {
   }
 }
 
-function basenameOf(path: string): string {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  const idx = normalized.lastIndexOf('/');
-  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
-}
-
-function parentFolderName(path: string): string {
-  const normalized = path.replace(/\\/g, '/');
-  const idx = normalized.lastIndexOf('/');
-  if (idx <= 0) return '';
-  const parent = normalized.slice(0, idx);
-  return basenameOf(parent);
-}
-
-function formatTimestamp(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  if (hrs > 0) {
-    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function formatLocationBadge(hit: AiSearchHit): string | null {
-  if (hit.loc == null || !Number.isFinite(hit.loc)) return null;
-  if (hit.modality === 'pdf') return `第 ${Math.max(1, Math.round(hit.loc))} 页`;
-  if (hit.modality === 'audio' || hit.modality === 'video') return formatTimestamp(hit.loc);
-  if (hit.modality === 'code') return `L${Math.max(1, Math.round(hit.loc))}`;
-  return null;
-}
-
-function formatMatchSource(source: MatchSource, modality: FileModality): string {
-  switch (source) {
-    case 'semantic':
-      return modality === 'image' ? '画面语义' : '语义匹配';
-    case 'visual_similar':
-      return '以图搜图';
-    case 'ocr':
-      return 'OCR 文字';
-    case 'color':
-      return '主色匹配';
-    case 'keyword':
-      return '关键词';
-  }
-}
-
-function computeConfidencePct(hit: AiSearchHit): number | null {
-  if (hit.cosine != null && Number.isFinite(hit.cosine)) {
-    return Math.round(Math.min(1, Math.max(0, hit.cosine)) * 100);
-  }
-  if (Number.isFinite(hit.score) && hit.score > 0 && hit.score <= 1) {
-    return Math.round(hit.score * 100);
-  }
-  return null;
+function AiSetupCard({
+  testId,
+  iconPath,
+  title,
+  description,
+  children,
+}: {
+  testId: string;
+  iconPath: string;
+  title: string;
+  description: React.ReactNode;
+  children?: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <div className="velo-ai-empty" data-testid={testId}>
+      <div className="velo-ai-setup-card">
+        <span className="velo-ai-empty__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d={iconPath} />
+          </svg>
+        </span>
+        <h3 className="velo-ai-empty__title">{title}</h3>
+        <p className="velo-ai-empty__desc">{description}</p>
+        <div className="velo-ai-setup-card__actions">{children}</div>
+      </div>
+    </div>
+  );
 }
 
 type MatchTierInfo = {
@@ -1250,11 +1228,7 @@ export function AiWorkbenchShell({
             onClick={() => setDropZoneOpen((prev) => !prev)}
             title="展开或收起以图搜图参考区"
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2.5" />
-              <circle cx="8.5" cy="9.5" r="1.5" />
-              <path d="M21 15l-4.5-4.5L6 20" />
-            </svg>
+            <IconImage24 />
             <span>以图搜图</span>
           </button>
 
@@ -1573,115 +1547,82 @@ export function AiWorkbenchShell({
             }`}
           >
             {notEnabled ? (
-              <div className="velo-ai-empty" data-testid="ai-empty-disabled">
-                <div className="velo-ai-setup-card">
-                  <span className="velo-ai-empty__icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M12 3l2.2 5.3L19.5 10.5l-5.3 2.2L12 18l-2.2-5.3L4.5 10.5l5.3-2.2L12 3z" />
-                    </svg>
-                  </span>
-                  <h3 className="velo-ai-empty__title">AI 多模态视觉工作台尚未启用</h3>
-                  <p className="velo-ai-empty__desc">
-                    Velo 默认保持零 AI 内存占用与极速文件名搜索。开启后即可体验实时视觉画廊、主色色卡云、相似款自动聚类与 2D 语义星图。
-                  </p>
-                  <div className="velo-ai-setup-card__actions">
-                    {onOpenAiSettings ? (
-                      <button
-                        type="button"
-                        className="velo-btn velo-btn--primary"
-                        onClick={onOpenAiSettings}
-                      >
-                        前往 AI 设置开启
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
+              <AiSetupCard
+                testId="ai-empty-disabled"
+                iconPath="M12 3l2.2 5.3L19.5 10.5l-5.3 2.2L12 18l-2.2-5.3L4.5 10.5l5.3-2.2L12 3z"
+                title="AI 多模态视觉工作台尚未启用"
+                description="Velo 默认保持零 AI 内存占用与极速文件名搜索。开启后即可体验实时视觉画廊、主色色卡云、相似款自动聚类与 2D 语义星图。"
+              >
+                {onOpenAiSettings ? (
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--primary"
+                    onClick={onOpenAiSettings}
+                  >
+                    前往 AI 设置开启
+                  </button>
+                ) : null}
+              </AiSetupCard>
             ) : modelMissing ? (
-              <div className="velo-ai-empty" data-testid="ai-empty-model-missing">
-                <div className="velo-ai-setup-card">
-                  <span className="velo-ai-empty__icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-                    </svg>
-                  </span>
-                  <h3 className="velo-ai-empty__title">尚未下载 EmbeddingGemma 2 模型</h3>
-                  <p className="velo-ai-empty__desc">
-                    需下载文本模型（{AI_MODEL_SIZES.textLabel}）及可选视觉/音频多模态模型（
-                    {AI_MODEL_SIZES.mediaLabel}），支持 HuggingFace 与国内 hf-mirror 断点续传。
-                  </p>
-                  <div className="velo-ai-setup-card__actions">
-                    {onOpenAiSettings ? (
-                      <button
-                        type="button"
-                        className="velo-btn velo-btn--primary"
-                        onClick={onOpenAiSettings}
-                      >
-                        前往下载模型
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
+              <AiSetupCard
+                testId="ai-empty-model-missing"
+                iconPath="M12 4v11M7 11l5 5 5-5M5 20h14"
+                title="尚未下载 EmbeddingGemma 2 模型"
+                description={`需下载文本模型（${AI_MODEL_SIZES.textLabel}）及可选视觉/音频多模态模型（${AI_MODEL_SIZES.mediaLabel}），支持 HuggingFace 与国内 hf-mirror 断点续传。`}
+              >
+                {onOpenAiSettings ? (
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--primary"
+                    onClick={onOpenAiSettings}
+                  >
+                    前往下载模型
+                  </button>
+                ) : null}
+              </AiSetupCard>
             ) : noIndexedFolders ? (
-              <div className="velo-ai-empty" data-testid="ai-empty-no-folders">
-                <div className="velo-ai-setup-card">
-                  <span className="velo-ai-empty__icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
-                    </svg>
-                  </span>
-                  <h3 className="velo-ai-empty__title">还没有配置 AI 索引目录</h3>
-                  <p className="velo-ai-empty__desc">
-                    添加饰品图库、合同文档或下载目录后即可建立本地多模态向量索引，所有数据 100% 留在本机。
-                  </p>
-                  <div className="velo-ai-setup-card__actions">
-                    {onOpenAiSettings ? (
-                      <button
-                        type="button"
-                        className="velo-btn velo-btn--primary"
-                        onClick={onOpenAiSettings}
-                      >
-                        配置索引目录
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
+              <AiSetupCard
+                testId="ai-empty-no-folders"
+                iconPath="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"
+                title="还没有配置 AI 索引目录"
+                description="添加饰品图库、合同文档或下载目录后即可建立本地多模态向量索引，所有数据 100% 留在本机。"
+              >
+                {onOpenAiSettings ? (
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--primary"
+                    onClick={onOpenAiSettings}
+                  >
+                    配置索引目录
+                  </button>
+                ) : null}
+              </AiSetupCard>
             ) : foldersButEmptyIndex ? (
-              <div className="velo-ai-empty" data-testid="ai-empty-not-indexed">
-                <div className="velo-ai-setup-card">
-                  <span className="velo-ai-empty__icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.7M4 4v4.7h4.7" />
-                    </svg>
-                  </span>
-                  <h3 className="velo-ai-empty__title">已配置目录，等待建立首次索引</h3>
-                  <p className="velo-ai-empty__desc">
-                    已添加 {config.indexed_folders.length} 个目录。点击开始索引后即可在此直接浏览视觉画廊与色卡云。
-                  </p>
-                  <div className="velo-ai-setup-card__actions">
-                    {onStartIndex ? (
-                      <button
-                        type="button"
-                        className="velo-btn velo-btn--primary"
-                        onClick={() => void onStartIndex()}
-                      >
-                        立即开始建立索引
-                      </button>
-                    ) : null}
-                    {onOpenAiSettings ? (
-                      <button
-                        type="button"
-                        className="velo-btn velo-btn--secondary"
-                        onClick={onOpenAiSettings}
-                      >
-                        管理索引目录
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
+              <AiSetupCard
+                testId="ai-empty-not-indexed"
+                iconPath="M4 12a8 8 0 1 0 2.3-5.6L4 8.7M4 4v4.7h4.7"
+                title="已配置目录，等待建立首次索引"
+                description={`已添加 ${config.indexed_folders.length} 个目录。点击开始索引后即可在此直接浏览视觉画廊与色卡云。`}
+              >
+                {onStartIndex ? (
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--primary"
+                    onClick={() => void onStartIndex()}
+                  >
+                    立即开始建立索引
+                  </button>
+                ) : null}
+                {onOpenAiSettings ? (
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--secondary"
+                    onClick={onOpenAiSettings}
+                  >
+                    管理索引目录
+                  </button>
+                ) : null}
+              </AiSetupCard>
             ) : (
               <>
                 {/* Live Library Overview (hidden in map mode to maximize star-map canvas) */}
@@ -1989,34 +1930,6 @@ export function AiWorkbenchShell({
                         );
                       })}
                     </div>
-
-                    {isSearchMode && weakTailCount > 0 ? (
-                      <div className="velo-ai-weak-fold">
-                        <button
-                          type="button"
-                          className="velo-btn velo-btn--secondary velo-btn--xs"
-                          data-testid="ai-weak-fold-btn"
-                          onClick={() => setShowWeakHits((prev) => !prev)}
-                        >
-                          {showWeakHits
-                            ? `收起 ${weakTailCount} 条弱相关结果`
-                            : `展开 ${weakTailCount} 条弱相关结果`}
-                        </button>
-                      </div>
-                    ) : null}
-
-                    {!isSearchMode && browseResponse?.has_more ? (
-                      <div className="velo-ai-load-more">
-                        <button
-                          type="button"
-                          className="velo-btn velo-btn--secondary"
-                          disabled={isBrowsing}
-                          onClick={() => setBrowseOffset((prev) => prev + DEFAULT_BROWSE_LIMIT)}
-                        >
-                          {isBrowsing ? '加载中…' : '加载下一页'}
-                        </button>
-                      </div>
-                    ) : null}
                   </>
                 ) : (
                   <>
@@ -2184,36 +2097,34 @@ export function AiWorkbenchShell({
                         );
                       })}
                     </div>
-
-                    {isSearchMode && weakTailCount > 0 ? (
-                      <div className="velo-ai-weak-fold">
-                        <button
-                          type="button"
-                          className="velo-btn velo-btn--secondary velo-btn--xs"
-                          data-testid="ai-weak-fold-btn"
-                          onClick={() => setShowWeakHits((prev) => !prev)}
-                        >
-                          {showWeakHits
-                            ? `收起 ${weakTailCount} 条弱相关结果`
-                            : `展开 ${weakTailCount} 条弱相关结果`}
-                        </button>
-                      </div>
-                    ) : null}
-
-                    {!isSearchMode && browseResponse?.has_more ? (
-                      <div className="velo-ai-load-more">
-                        <button
-                          type="button"
-                          className="velo-btn velo-btn--secondary"
-                          disabled={isBrowsing}
-                          onClick={() => setBrowseOffset((prev) => prev + DEFAULT_BROWSE_LIMIT)}
-                        >
-                          {isBrowsing ? '加载中…' : '加载下一页'}
-                        </button>
-                      </div>
-                    ) : null}
                   </>
                 )}
+                {isSearchMode && weakTailCount > 0 ? (
+                  <div className="velo-ai-weak-fold">
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--secondary velo-btn--xs"
+                      data-testid="ai-weak-fold-btn"
+                      onClick={() => setShowWeakHits((prev) => !prev)}
+                    >
+                      {showWeakHits
+                        ? `收起 ${weakTailCount} 条弱相关结果`
+                        : `展开 ${weakTailCount} 条弱相关结果`}
+                    </button>
+                  </div>
+                ) : null}
+                {!isSearchMode && browseResponse?.has_more ? (
+                  <div className="velo-ai-load-more">
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--secondary"
+                      disabled={isBrowsing}
+                      onClick={() => setBrowseOffset((prev) => prev + DEFAULT_BROWSE_LIMIT)}
+                    >
+                      {isBrowsing ? '加载中…' : '加载下一页'}
+                    </button>
+                  </div>
+                ) : null}
               </>
             )}
           </div>

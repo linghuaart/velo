@@ -219,15 +219,6 @@ fn sync_annotation_fts_only_tx(
     Ok(())
 }
 
-fn path_is_under_root(path: &str, root: &str) -> bool {
-    let norm_root = root.trim_end_matches('/');
-    if norm_root.is_empty() {
-        return false;
-    }
-    path == norm_root
-        || (path.starts_with(norm_root) && path.as_bytes().get(norm_root.len()) == Some(&b'/'))
-}
-
 /// Thread-safe single-file SQLite + FTS5 + fp16 vector index.
 pub struct IndexStore {
     conn: Mutex<Connection>,
@@ -624,9 +615,7 @@ impl IndexStore {
             let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows {
                 let (id, path) = row?;
-                if roots.iter().any(|root| path_is_under_root(&path, root))
-                    && !Path::new(&path).exists()
-                {
+                if crate::path_is_under_any_folder(&path, roots) && !Path::new(&path).exists() {
                     candidates.push((id, path));
                 }
             }

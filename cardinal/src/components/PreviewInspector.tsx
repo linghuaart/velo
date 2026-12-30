@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IconClose16, IconCode16, IconEye16, IconFile24, IconFolder16, IconFolder24, IconImage16, IconStar16, IconTerminal16, IconTrash16 } from './icons';
 import { invoke } from '@tauri-apps/api/core';
 import type { EditorInfo, FilePreviewKind, FilePreviewPayload, TrashResult } from '../types/velo';
 import { formatTimestamp } from '../utils/format';
@@ -52,9 +53,7 @@ function renderKindIcon(kind: FilePreviewKind): React.JSX.Element {
   switch (kind) {
     case 'directory':
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H9l2 2.2h7.5A2.5 2.5 0 0 1 21 8.7v8.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11z" />
-        </svg>
+        <IconFolder24 />
       );
     case 'image':
       return (
@@ -102,10 +101,7 @@ function renderKindIcon(kind: FilePreviewKind): React.JSX.Element {
       );
     default:
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6.5 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5.5 20V5a1.5 1.5 0 0 1 1-1.5z" />
-          <path d="M14 3.5v4h4" />
-        </svg>
+        <IconFile24 />
       );
   }
 }
@@ -305,9 +301,7 @@ export function PreviewInspector({
               title={isPinned ? '取消首页置顶' : '置顶到首页'}
               aria-label={isPinned ? '取消首页置顶' : '置顶到首页'}
             >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M8 2.2l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9-2.84-2.76 3.92-.57L8 2.2z" />
-              </svg>
+              <IconStar16 />
             </button>
           ) : null}
           <button
@@ -317,9 +311,7 @@ export function PreviewInspector({
             title="关闭预览面板 (⌘I)"
             aria-label="关闭预览面板"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-            </svg>
+            <IconClose16 />
           </button>
         </div>
       </div>
@@ -375,10 +367,7 @@ export function PreviewInspector({
               >
                 <img src={payload.thumbnailDataUrl} alt={payload.name} />
                 <span className="velo-inspector__stage-hint">
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4z" />
-                    <circle cx="8" cy="8" r="1.8" />
-                  </svg>
+                  <IconEye16 />
                   Quick Look
                 </span>
               </button>
@@ -503,11 +492,7 @@ export function PreviewInspector({
                 title="复制图像本体，可直接 ⌘V 粘贴到微信、飞书或文档"
               >
                 {copyImageStatus !== 'copied' ? (
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="2.5" y="3" width="11" height="10" rx="1.8" />
-                    <circle cx="6" cy="6.4" r="1" />
-                    <path d="M13.5 10.5l-2.8-2.8-5.2 5.3" />
-                  </svg>
+                  <IconImage16 />
                 ) : null}
                 <span>
                   {copyImageStatus === 'copied'
@@ -537,9 +522,7 @@ export function PreviewInspector({
                 className="velo-btn velo-btn--secondary"
                 onClick={() => onRevealInFinder(payload.path)}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
-                </svg>
+                <IconFolder16 />
                 <span>Finder</span>
               </button>
               <button
@@ -548,9 +531,7 @@ export function PreviewInspector({
                 onClick={() => onOpenInTerminal?.(payload.isDir ? payload.path : payload.parent)}
                 disabled={!onOpenInTerminal}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M3.5 4.5L7 8l-3.5 3.5M8 11.5h4.5" />
-                </svg>
+                <IconTerminal16 />
                 <span>终端</span>
               </button>
               <button
@@ -594,9 +575,7 @@ export function PreviewInspector({
                       : setEditorMenuOpen((prev) => !prev)
                   }
                 >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" />
-                  </svg>
+                  <IconCode16 />
                   <span>
                     {codeEditors.length === 1
                       ? `用 ${codeEditors[0].name} 打开`
@@ -656,9 +635,7 @@ export function PreviewInspector({
                   setConfirmTrash(true);
                 }}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M3 4.5h10M6.2 4.5V3.3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.5 4.5l.6 8a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8" />
-                </svg>
+                <IconTrash16 />
                 <span>移至废纸篓</span>
               </button>
             )}

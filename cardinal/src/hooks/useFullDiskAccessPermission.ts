@@ -6,6 +6,8 @@ import {
   requestFullDiskAccessPermission as requestNativeFullDiskAccessPermission,
 } from 'tauri-plugin-macos-permissions-api';
 
+import { getStorage } from '../utils/shared';
+
 export type FullDiskAccessStatus = 'granted' | 'denied';
 
 export const FDA_SKIPPED_PERSONAL_STORAGE_KEY = 'velo.fdaSkippedPersonal';
@@ -19,17 +21,6 @@ type UseFullDiskAccessPermissionResult = {
   skipToPersonalMode: () => void;
   reopenPermissionGuide: () => void;
 };
-
-function getStorage(): Storage | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return null;
-    }
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
 
 function loadSkippedForPersonalMode(): boolean {
   // Zero-wall first launch: always enter personal mode by default; the FDA guide

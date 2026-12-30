@@ -61,20 +61,10 @@ function writePersistedEnabledFlag(enabled: boolean): void {
   }
 }
 
+import { toErrorMessage as formatErrorMessage } from '../utils/shared';
+
 function toErrorMessage(err: unknown, fallback = 'AI 操作失败'): string {
-  if (err instanceof Error && err.message.trim().length > 0) {
-    return err.message;
-  }
-  if (typeof err === 'string' && err.trim().length > 0) {
-    return err;
-  }
-  if (err && typeof err === 'object' && 'message' in err) {
-    const msg = (err as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim().length > 0) {
-      return msg;
-    }
-  }
-  return fallback;
+  return formatErrorMessage(err, fallback);
 }
 
 function fileToBase64(file: File): Promise<string> {

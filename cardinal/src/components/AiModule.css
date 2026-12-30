@@ -1,3 +1,108 @@
+:root {
+  --ai-badge-ready-bg: rgba(16, 185, 129, 0.12);
+  --ai-badge-ready-border: rgba(16, 185, 129, 0.3);
+  --ai-badge-ready-fg: #047857;
+  --ai-badge-warn-bg: rgba(245, 158, 11, 0.12);
+  --ai-badge-warn-border: rgba(245, 158, 11, 0.32);
+  --ai-badge-warn-fg: #b45309;
+  --ai-source-color-fg: #9a6e10;
+  --ai-mode-switch-active-bg: var(--velo-surface-raised, rgba(255, 255, 255, 0.92));
+  --ai-mode-switch-active-fg: var(--velo-text-primary, #111827);
+  --ai-mode-tabs-active-bg: var(--velo-surface-content);
+  --ai-mode-tabs-active-fg: var(--velo-accent);
+  --ai-mode-tabs-active-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.12), inset 0 0 0 0.5px rgba(var(--velo-accent-rgb), 0.2);
+  --ai-inspector-bg: var(--velo-surface-content-alt);
+  --ai-inspector-drawer-bg: #f5f6f9;
+  --ai-gcard-hover-shadow: 0 10px 26px rgba(15, 23, 42, 0.11);
+  --ai-failure-item-bg: rgba(255, 255, 255, 0.45);
+  --ai-map-landmark-fill: var(--velo-text-secondary);
+  --ai-map-landmark-stroke: var(--velo-surface-content);
+  --ai-map-legend-bg: rgba(255, 255, 255, 0.82);
+  --ai-map-legend-border: var(--velo-hairline);
+  --ai-map-neighbors-bg: rgba(255, 255, 255, 0.88);
+  --ai-map-neighbors-border: var(--velo-border);
+  --ai-map-neighbors-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --ai-map-node-dot-stroke: rgba(255, 255, 255, 0.85);
+  --ai-star-pill-active-fg: #b45309;
+  --ai-tier-high-bg: rgba(16, 185, 129, 0.9);
+  --ai-tier-high-border: rgba(5, 150, 105, 0.95);
+  --ai-tier-high-fg: #ffffff;
+  --ai-tier-strong-bg: var(--velo-accent-soft);
+  --ai-tier-strong-border: rgba(var(--velo-accent-rgb), 0.34);
+  --ai-tier-strong-fg: var(--velo-accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --ai-badge-ready-bg: rgba(52, 211, 153, 0.16);
+    --ai-badge-ready-border: rgba(52, 211, 153, 0.36);
+    --ai-badge-ready-fg: #6ee7b7;
+    --ai-badge-warn-bg: rgba(251, 191, 36, 0.16);
+    --ai-badge-warn-border: rgba(251, 191, 36, 0.36);
+    --ai-badge-warn-fg: #fcd34d;
+    --ai-source-color-fg: #f3c969;
+    --ai-mode-switch-active-bg: rgba(255, 255, 255, 0.14);
+    --ai-mode-switch-active-fg: #f9fafb;
+    --ai-mode-tabs-active-bg: rgba(255, 255, 255, 0.14);
+    --ai-mode-tabs-active-fg: #60a5fa;
+    --ai-mode-tabs-active-shadow:
+      0 1px 3px rgba(0, 0, 0, 0.36), inset 0 0 0 0.5px rgba(var(--velo-accent-rgb), 0.38);
+    --ai-inspector-bg: #1c1d22;
+    --ai-inspector-drawer-bg: #1c1d22;
+    --ai-gcard-hover-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+    --ai-failure-item-bg: rgba(0, 0, 0, 0.25);
+    --ai-map-landmark-fill: rgba(244, 244, 245, 0.8);
+    --ai-map-landmark-stroke: rgba(22, 23, 27, 0.92);
+    --ai-map-legend-bg: rgba(28, 29, 34, 0.84);
+    --ai-map-legend-border: rgba(255, 255, 255, 0.12);
+    --ai-map-neighbors-bg: rgba(28, 29, 34, 0.9);
+    --ai-map-neighbors-border: rgba(255, 255, 255, 0.14);
+    --ai-map-neighbors-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    --ai-map-node-dot-stroke: rgba(15, 23, 42, 0.72);
+    --ai-star-pill-active-fg: #fbbf24;
+    --ai-tier-high-bg: rgba(5, 150, 105, 0.92);
+    --ai-tier-high-border: rgba(52, 211, 153, 0.45);
+    --ai-tier-high-fg: #ffffff;
+    --ai-tier-strong-bg: rgba(var(--velo-accent-rgb), 0.24);
+    --ai-tier-strong-border: rgba(var(--velo-accent-rgb), 0.42);
+    --ai-tier-strong-fg: #93c5fd;
+  }
+}
+:root[data-theme='dark'] {
+  --ai-badge-ready-bg: rgba(52, 211, 153, 0.16);
+  --ai-badge-ready-border: rgba(52, 211, 153, 0.36);
+  --ai-badge-ready-fg: #6ee7b7;
+  --ai-badge-warn-bg: rgba(251, 191, 36, 0.16);
+  --ai-badge-warn-border: rgba(251, 191, 36, 0.36);
+  --ai-badge-warn-fg: #fcd34d;
+  --ai-source-color-fg: #f3c969;
+  --ai-mode-switch-active-bg: rgba(255, 255, 255, 0.14);
+  --ai-mode-switch-active-fg: #f9fafb;
+  --ai-mode-tabs-active-bg: rgba(255, 255, 255, 0.14);
+  --ai-mode-tabs-active-fg: #60a5fa;
+  --ai-mode-tabs-active-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.36), inset 0 0 0 0.5px rgba(var(--velo-accent-rgb), 0.38);
+  --ai-inspector-bg: #1c1d22;
+  --ai-inspector-drawer-bg: #1c1d22;
+  --ai-gcard-hover-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+  --ai-failure-item-bg: rgba(0, 0, 0, 0.25);
+  --ai-map-landmark-fill: rgba(244, 244, 245, 0.8);
+  --ai-map-landmark-stroke: rgba(22, 23, 27, 0.92);
+  --ai-map-legend-bg: rgba(28, 29, 34, 0.84);
+  --ai-map-legend-border: rgba(255, 255, 255, 0.12);
+  --ai-map-neighbors-bg: rgba(28, 29, 34, 0.9);
+  --ai-map-neighbors-border: rgba(255, 255, 255, 0.14);
+  --ai-map-neighbors-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  --ai-map-node-dot-stroke: rgba(15, 23, 42, 0.72);
+  --ai-star-pill-active-fg: #fbbf24;
+  --ai-tier-high-bg: rgba(5, 150, 105, 0.92);
+  --ai-tier-high-border: rgba(52, 211, 153, 0.45);
+  --ai-tier-high-fg: #ffffff;
+  --ai-tier-strong-bg: rgba(var(--velo-accent-rgb), 0.24);
+  --ai-tier-strong-border: rgba(var(--velo-accent-rgb), 0.42);
+  --ai-tier-strong-fg: #93c5fd;
+}
+
 /* ==========================================================================
    Velo 2.0 — Optional AI Multimodal Add-on Styles
    Matches macOS Sequoia / Tahoe Vibrancy tokens in styles/velo.css
@@ -22,21 +127,22 @@
 }
 
 .velo-ai-badge--ready {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.3);
-  color: #047857;
+  background: var(--ai-badge-ready-bg);
+  border-color: var(--ai-badge-ready-border);
+  color: var(--ai-badge-ready-fg);
 }
 
-.velo-ai-badge--accent {
+.velo-ai-badge--accent,
+.velo-ai-source-badge--semantic {
   background: var(--velo-accent-soft);
   border-color: rgba(var(--velo-accent-rgb), 0.28);
   color: var(--velo-accent);
 }
 
 .velo-ai-badge--warn {
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.32);
-  color: #b45309;
+  background: var(--ai-badge-warn-bg);
+  border-color: var(--ai-badge-warn-border);
+  color: var(--ai-badge-warn-fg);
 }
 
 .velo-ai-badge--muted {
@@ -51,32 +157,6 @@
   border-radius: 999px;
   background: currentColor;
   flex-shrink: 0;
-}
-
-:root[data-theme='dark'] .velo-ai-badge--ready {
-  background: rgba(52, 211, 153, 0.16);
-  border-color: rgba(52, 211, 153, 0.36);
-  color: #6ee7b7;
-}
-
-:root[data-theme='dark'] .velo-ai-badge--warn {
-  background: rgba(251, 191, 36, 0.16);
-  border-color: rgba(251, 191, 36, 0.36);
-  color: #fcd34d;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-badge--ready {
-    background: rgba(52, 211, 153, 0.16);
-    border-color: rgba(52, 211, 153, 0.36);
-    color: #6ee7b7;
-  }
-
-  :root:not([data-theme]) .velo-ai-badge--warn {
-    background: rgba(251, 191, 36, 0.16);
-    border-color: rgba(251, 191, 36, 0.36);
-    color: #fcd34d;
-  }
 }
 
 .velo-ai-alert {
@@ -107,7 +187,8 @@
   gap: 14px;
 }
 
-.velo-ai-settings__header-row {
+.velo-ai-settings__header-row,
+.velo-ai-actions-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -197,7 +278,8 @@
   gap: 8px;
 }
 
-.velo-ai-model-card {
+.velo-ai-model-card,
+.velo-ai-progress-wrap {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -207,7 +289,8 @@
   background: var(--velo-surface-content-alt);
 }
 
-.velo-ai-model-card__top {
+.velo-ai-model-card__top,
+.velo-ai-overview__failures-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -286,16 +369,6 @@
   line-height: 1.45;
 }
 
-.velo-ai-progress-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--velo-hairline);
-  background: var(--velo-surface-content-alt);
-}
-
 .velo-ai-progress-meta {
   display: flex;
   align-items: center;
@@ -327,13 +400,6 @@
   transition: width 180ms ease;
 }
 
-.velo-ai-actions-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .velo-ai-check-label {
   display: inline-flex;
   align-items: center;
@@ -343,7 +409,8 @@
   cursor: pointer;
 }
 
-.velo-ai-folder-list {
+.velo-ai-folder-list,
+.velo-ai-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -415,13 +482,15 @@
   flex-shrink: 0;
 }
 
-.velo-ai-search-row {
+.velo-ai-search-row,
+.velo-ai-studio__search-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.velo-ai-search-input-wrap {
+.velo-ai-search-input-wrap,
+.velo-ai-studio__search-wrap {
   position: relative;
   flex: 1;
   min-width: 0;
@@ -509,7 +578,8 @@
   flex-wrap: wrap;
 }
 
-.velo-ai-pills {
+.velo-ai-pills,
+.velo-ai-inspector__chips {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -567,7 +637,8 @@
   white-space: nowrap;
 }
 
-.velo-ai-swatches {
+.velo-ai-swatches,
+.velo-ai-color-cloud {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -617,15 +688,7 @@
   border-radius: 999px;
   overflow: hidden;
   flex-shrink: 0;
-  background: conic-gradient(
-    #ef4444,
-    #f59e0b,
-    #10b981,
-    #0ea5e9,
-    #6366f1,
-    #ec4899,
-    #ef4444
-  );
+  background: conic-gradient(#ef4444, #f59e0b, #10b981, #0ea5e9, #6366f1, #ec4899, #ef4444);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
 }
 
@@ -640,15 +703,7 @@ input[type='color'].velo-ai-color-picker,
   border: none;
   border-radius: 999px;
   box-shadow: none;
-  background: conic-gradient(
-    #ef4444,
-    #f59e0b,
-    #10b981,
-    #0ea5e9,
-    #6366f1,
-    #ec4899,
-    #ef4444
-  );
+  background: conic-gradient(#ef4444, #f59e0b, #10b981, #0ea5e9, #6366f1, #ec4899, #ef4444);
   cursor: pointer;
   flex-shrink: 0;
   -webkit-appearance: none;
@@ -740,7 +795,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   background: var(--velo-surface-control);
 }
 
-.velo-ai-ref-chip__name {
+.velo-ai-ref-chip__name,
+.velo-ai-folder-pill__name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -825,7 +881,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   cursor: pointer;
 }
 
-.velo-ai-card__img {
+.velo-ai-card__img,
+.velo-ai-cluster-tile__img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -860,8 +917,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   gap: 3px;
   padding: 3px 5px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.56);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.72);
 }
 
 .velo-ai-dot {
@@ -920,26 +976,10 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   border: 1px solid var(--velo-hairline);
 }
 
-.velo-ai-source-badge--semantic {
-  background: var(--velo-accent-soft);
-  border-color: rgba(var(--velo-accent-rgb), 0.28);
-  color: var(--velo-accent);
-}
-
 .velo-ai-source-badge--color {
   background: rgba(212, 164, 56, 0.14);
   border-color: rgba(212, 164, 56, 0.34);
-  color: #9a6e10;
-}
-
-:root[data-theme='dark'] .velo-ai-source-badge--color {
-  color: #f3c969;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-source-badge--color {
-    color: #f3c969;
-  }
+  color: var(--ai-source-color-fg);
 }
 
 .velo-ai-card__excerpt {
@@ -964,11 +1004,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 /* List View */
-.velo-ai-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 
 .velo-ai-list-item {
   display: grid;
@@ -1109,7 +1144,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   }
 }
 
-
 /* ---------- Velo 2.0 Shell Mode Switch & Host Integration ---------- */
 .velo-ai-mode-switch {
   display: inline-flex;
@@ -1135,7 +1169,9 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .velo-ai-mode-switch__btn:hover {
@@ -1143,22 +1179,10 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 .velo-ai-mode-switch__btn.is-active {
-  background: var(--velo-surface-raised, rgba(255, 255, 255, 0.92));
-  color: var(--velo-text-primary, #111827);
+  background: var(--ai-mode-switch-active-bg);
+  color: var(--ai-mode-switch-active-fg);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-:root[data-theme='dark'] .velo-ai-mode-switch__btn.is-active {
-  background: rgba(255, 255, 255, 0.14);
-  color: #f9fafb;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-mode-switch__btn.is-active {
-    background: rgba(255, 255, 255, 0.14);
-    color: #f9fafb;
-  }
 }
 
 .velo-ai-titlebar-bar {
@@ -1270,29 +1294,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   border-bottom: 1px solid var(--velo-hairline);
   flex-shrink: 0;
   z-index: 10;
-}
-
-.velo-ai-studio__search-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.velo-ai-studio__search-wrap {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  height: 36px;
-  border-radius: 10px;
-  border: 1px solid var(--velo-border);
-  background: var(--velo-surface-control);
-  box-shadow: var(--velo-shadow-control);
-  transition:
-    border-color var(--velo-motion),
-    box-shadow var(--velo-motion),
-    background-color var(--velo-motion);
 }
 
 .velo-ai-studio__search-wrap:focus-within {
@@ -1456,30 +1457,10 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 .velo-ai-mode-tabs__btn.is-active {
-  background: var(--velo-surface-content);
-  color: var(--velo-accent);
+  background: var(--ai-mode-tabs-active-bg);
+  color: var(--ai-mode-tabs-active-fg);
   font-weight: 600;
-  box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.12),
-    inset 0 0 0 0.5px rgba(var(--velo-accent-rgb), 0.2);
-}
-
-:root[data-theme='dark'] .velo-ai-mode-tabs__btn.is-active {
-  background: rgba(255, 255, 255, 0.14);
-  color: #60a5fa;
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.36),
-    inset 0 0 0 0.5px rgba(var(--velo-accent-rgb), 0.38);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-mode-tabs__btn.is-active {
-    background: rgba(255, 255, 255, 0.14);
-    color: #60a5fa;
-    box-shadow:
-      0 1px 3px rgba(0, 0, 0, 0.36),
-      inset 0 0 0 0.5px rgba(var(--velo-accent-rgb), 0.38);
-  }
+  box-shadow: var(--ai-mode-tabs-active-shadow);
 }
 
 .velo-ai-pill__count {
@@ -1500,21 +1481,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 /* Compact Controls Row (Colors + Sort + Active Chips) */
-.velo-ai-studio__controls-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.velo-ai-studio__color-compact {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
 
 .velo-ai-studio__sort-group {
   display: inline-flex;
@@ -1541,12 +1507,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 /* Active Filter Summary Banner / Chips */
-.velo-ai-active-filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
 
 .velo-ai-filter-chip {
   display: inline-flex;
@@ -1628,7 +1588,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   margin-right: auto;
 }
 
-.velo-ai-dropzone__title {
+.velo-ai-dropzone__title,
+.velo-ai-gcard__title {
   font-size: 12px;
   font-weight: 600;
   color: var(--velo-text);
@@ -1706,7 +1667,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   max-width: 368px;
   height: 100%;
   opacity: 1;
-  background: var(--velo-surface-content-alt);
+  background: var(--ai-inspector-bg);
   border-left: 1px solid var(--velo-border);
   display: flex;
   flex-direction: column;
@@ -1714,18 +1675,9 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   overflow: hidden;
 }
 
-:root[data-theme='dark'] .velo-ai-split__inspector {
-  background: #1c1d22;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-split__inspector {
-    background: #1c1d22;
-  }
-}
-
 /* ---------- Upgraded Visual Gallery Grid Cards ---------- */
-.velo-ai-gallery {
+.velo-ai-gallery,
+.velo-ai-shimmer {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
   gap: 12px;
@@ -1749,12 +1701,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 @media (hover: hover) and (pointer: fine) {
   .velo-ai-gcard:hover {
     border-color: var(--velo-border-strong);
-    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.11);
+    box-shadow: var(--ai-gcard-hover-shadow);
     transform: translateY(-2px);
-  }
-
-  :root[data-theme='dark'] .velo-ai-gcard:hover {
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
   }
 }
 
@@ -1825,34 +1773,13 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   pointer-events: none;
 }
 
-.velo-ai-score-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.64);
-  backdrop-filter: blur(10px);
-  color: #f8fafc;
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.01em;
-}
-
-.velo-ai-score-pill--high {
-  background: rgba(16, 185, 129, 0.86);
-  color: #ffffff;
-}
-
 .velo-ai-loc-pill {
   display: inline-flex;
   align-items: center;
   height: 19px;
   padding: 0 6px;
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.64);
-  backdrop-filter: blur(10px);
+  background: rgba(15, 23, 42, 0.76);
   color: #f8fafc;
   font-size: 10px;
   font-weight: 600;
@@ -1892,9 +1819,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow: none;
-  background: rgba(15, 23, 42, 0.66);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.78);
   color: #f8fafc;
   font-size: 10.5px;
   font-weight: 600;
@@ -1945,15 +1870,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   gap: 4px;
   padding: 8px 10px 9px;
   flex: 1;
-}
-
-.velo-ai-gcard__title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--velo-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .velo-ai-gcard__meta {
@@ -2021,16 +1937,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   display: block;
 }
 
-.velo-ai-lrow__score {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--velo-accent);
-}
-
 .velo-ai-load-more {
   display: flex;
   justify-content: center;
@@ -2063,11 +1969,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 /* ---------- Shared Progress & Skeleton ---------- */
-.velo-ai-shimmer {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
-  gap: 12px;
-}
 
 .velo-ai-shimmer__card {
   height: 210px;
@@ -2168,14 +2069,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   background: var(--velo-surface-hover);
   border-color: var(--velo-border);
   color: var(--velo-text);
-}
-
-.velo-ai-overview__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 
 .velo-ai-overview__metrics {
@@ -2310,20 +2203,14 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   background: var(--velo-danger-soft);
 }
 
-.velo-ai-overview__failures-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .velo-ai-overview__failures-title {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--velo-danger);
 }
 
-.velo-ai-overview__failures-actions {
+.velo-ai-overview__failures-actions,
+.velo-ai-inspector__score-badges {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2347,12 +2234,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   gap: 8px;
   padding: 4px 7px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.45);
+  background: var(--ai-failure-item-bg);
   font-size: 11px;
-}
-
-:root[data-theme='dark'] .velo-ai-overview__failure-item {
-  background: rgba(0, 0, 0, 0.25);
 }
 
 .velo-ai-overview__failure-name {
@@ -2378,105 +2261,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 /* Modality Stacked Bar */
-.velo-ai-overview__modality-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.velo-ai-modality-bar {
-  display: flex;
-  width: 100%;
-  height: 9px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--velo-surface-well);
-  gap: 1.5px;
-}
-
-.velo-ai-modality-bar__segment {
-  height: 100%;
-  min-width: 6px;
-  border: none;
-  box-shadow: none;
-  padding: 0;
-  cursor: pointer;
-  transition:
-    opacity 120ms ease,
-    filter 120ms ease,
-    transform 120ms ease;
-}
-
-.velo-ai-modality-bar__segment:hover {
-  filter: brightness(1.12);
-}
-
-.velo-ai-modality-bar__segment.is-active {
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.9);
-}
-
-.velo-ai-modality-bar__segment.is-dimmed {
-  opacity: 0.28;
-}
-
-.velo-ai-modality-legend {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.velo-ai-modality-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 21px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--velo-hairline);
-  background: var(--velo-surface-control);
-  box-shadow: none;
-  color: var(--velo-text-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-}
-
-.velo-ai-modality-chip:hover {
-  background: var(--velo-surface-hover);
-  color: var(--velo-text);
-}
-
-.velo-ai-modality-chip.is-active {
-  border-color: rgba(var(--velo-accent-rgb), 0.42);
-  background: var(--velo-accent-soft);
-  color: var(--velo-accent);
-  font-weight: 600;
-}
-
-.velo-ai-modality-chip__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-.velo-ai-modality-chip__count {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.78;
-}
 
 /* Color Cloud & Subfolders Row */
-.velo-ai-overview__row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 
 .velo-ai-overview__row-label {
   font-size: 10.5px;
@@ -2484,13 +2270,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   color: var(--velo-text-muted);
   white-space: nowrap;
   min-width: 44px;
-}
-
-.velo-ai-color-cloud {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .velo-ai-color-bubble {
@@ -2545,23 +2324,13 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   text-shadow: none;
 }
 
-.velo-ai-overview__folders {
-  flex: 1;
-  min-width: 0;
-}
-
 .velo-ai-folder-pill {
   gap: 5px;
   max-width: 190px;
 }
 
-.velo-ai-folder-pill__name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.velo-ai-folder-pill__count {
+.velo-ai-folder-pill__count,
+.velo-ai-inspector__swatch-pct {
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   opacity: 0.72;
@@ -2685,8 +2454,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   height: 18px;
   padding: 0 6px;
   border-radius: 5px;
-  background: rgba(15, 23, 42, 0.66);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.78);
   color: #f8fafc;
   font-size: 10px;
   font-weight: 500;
@@ -2704,7 +2472,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   background: var(--velo-surface-control);
 }
 
-.velo-ai-inspector__card-head {
+.velo-ai-inspector__card-head,
+.velo-ai-map-tooltip__meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2717,21 +2486,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   color: var(--velo-text-secondary);
 }
 
-.velo-ai-inspector__score-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .velo-ai-inspector__confidence-track {
   height: 6px;
-}
-
-.velo-ai-inspector__chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
 }
 
 .velo-ai-inspector__loc-chip {
@@ -2775,7 +2531,9 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   box-shadow: inset 0 0 0 2px #ffffff;
 }
 
-.velo-ai-inspector__swatch-list {
+.velo-ai-inspector__swatch-list,
+.velo-ai-inspector__tag-list,
+.velo-ai-inspector__preset-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
@@ -2813,12 +2571,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 
 .velo-ai-inspector__swatch-hex {
   font-family: var(--velo-font-mono);
-  font-size: 10px;
-}
-
-.velo-ai-inspector__swatch-pct {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.72;
   font-size: 10px;
 }
 
@@ -2933,7 +2685,9 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   color: var(--velo-text);
 }
 
-.velo-ai-clusters-toolbar__meta {
+.velo-ai-clusters-toolbar__meta,
+.velo-ai-map-toolbar__meta,
+.velo-ai-map-toolbar__zoom {
   font-size: 11px;
   color: var(--velo-text-muted);
   font-variant-numeric: tabular-nums;
@@ -3015,7 +2769,9 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   gap: 1px;
 }
 
-.velo-ai-cluster-card__actions {
+.velo-ai-cluster-card__actions,
+.velo-ai-map-toolbar__left,
+.velo-ai-map-toolbar__right {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -3080,13 +2836,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.velo-ai-cluster-tile__img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
 }
 
 .velo-ai-cluster-tile__fallback {
@@ -3167,21 +2916,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   flex-shrink: 0;
 }
 
-.velo-ai-map-toolbar__left,
-.velo-ai-map-toolbar__right {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.velo-ai-map-toolbar__meta,
-.velo-ai-map-toolbar__zoom {
-  font-size: 11px;
-  color: var(--velo-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .velo-ai-map-stage {
   position: relative;
   flex: 1;
@@ -3224,31 +2958,19 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 .velo-ai-map-landmark {
-  fill: var(--velo-text-secondary);
+  fill: var(--ai-map-landmark-fill);
   font-weight: 600;
   font-size: 12px;
   letter-spacing: 0.01em;
   text-anchor: middle;
   dominant-baseline: middle;
   paint-order: stroke;
-  stroke: var(--velo-surface-content);
+  stroke: var(--ai-map-landmark-stroke);
   stroke-width: 4px;
   stroke-linejoin: round;
   opacity: 0.78;
   pointer-events: none;
   user-select: none;
-}
-
-:root[data-theme='dark'] .velo-ai-map-landmark {
-  fill: rgba(244, 244, 245, 0.8);
-  stroke: rgba(22, 23, 27, 0.92);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-map-landmark {
-    fill: rgba(244, 244, 245, 0.8);
-    stroke: rgba(22, 23, 27, 0.92);
-  }
 }
 
 .velo-ai-map-legend {
@@ -3262,25 +2984,14 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--velo-hairline);
-  background: rgba(255, 255, 255, 0.82);
+  background: var(--ai-map-legend-bg);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   color: var(--velo-text-secondary);
   font-size: 11px;
   font-weight: 500;
   pointer-events: none;
-}
-
-:root[data-theme='dark'] .velo-ai-map-legend {
-  background: rgba(28, 29, 34, 0.84);
-  border-color: rgba(255, 255, 255, 0.12);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-map-legend {
-    background: rgba(28, 29, 34, 0.84);
-    border-color: rgba(255, 255, 255, 0.12);
-  }
+  border-color: var(--ai-map-legend-border);
 }
 
 .velo-ai-map-neighbors {
@@ -3295,31 +3006,18 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   padding: 7px 9px;
   border-radius: 11px;
   border: 1px solid var(--velo-border);
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--ai-map-neighbors-bg);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--ai-map-neighbors-shadow);
   overflow-x: auto;
   scrollbar-width: none;
   cursor: default;
+  border-color: var(--ai-map-neighbors-border);
 }
 
 .velo-ai-map-neighbors::-webkit-scrollbar {
   display: none;
-}
-
-:root[data-theme='dark'] .velo-ai-map-neighbors {
-  background: rgba(28, 29, 34, 0.9);
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-map-neighbors {
-    background: rgba(28, 29, 34, 0.9);
-    border-color: rgba(255, 255, 255, 0.14);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-  }
 }
 
 .velo-ai-map-neighbors__tile {
@@ -3413,13 +3111,9 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 .velo-ai-map-node__dot {
-  stroke: rgba(255, 255, 255, 0.85);
+  stroke: var(--ai-map-node-dot-stroke);
   stroke-width: 1.4;
   transition: transform 140ms ease;
-}
-
-:root[data-theme='dark'] .velo-ai-map-node__dot {
-  stroke: rgba(15, 23, 42, 0.72);
 }
 
 .velo-ai-map-node:hover .velo-ai-map-node__dot {
@@ -3497,13 +3191,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   white-space: nowrap;
 }
 
-.velo-ai-map-tooltip__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
 .velo-ai-map-tooltip__dots {
   display: inline-flex;
   align-items: center;
@@ -3519,22 +3206,12 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
     bottom: 0;
     z-index: 30;
     width: 300px;
-    background: #f5f6f9;
+    background: var(--ai-inspector-drawer-bg);
     box-shadow: -12px 0 32px rgba(15, 23, 42, 0.18);
-  }
-
-  :root[data-theme='dark'] .velo-ai-split__inspector {
-    background: #1c1d22;
   }
 
   .velo-ai-gallery {
     grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  }
-}
-
-@media (max-width: 920px) and (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-split__inspector {
-    background: #1c1d22;
   }
 }
 
@@ -3579,7 +3256,8 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   font-weight: 600;
 }
 
-.velo-ai-inspector__header-actions {
+.velo-ai-inspector__header-actions,
+.velo-ai-batch-bar__tag-group {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3600,7 +3278,10 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), color 120ms ease, border-color 120ms ease;
+  transition:
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 120ms ease,
+    border-color 120ms ease;
 }
 
 .velo-ai-star-btn:hover {
@@ -3617,17 +3298,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 .velo-ai-star-pill.is-active {
   background: rgba(245, 158, 11, 0.16);
   border-color: rgba(245, 158, 11, 0.48);
-  color: #b45309;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-star-pill.is-active {
-    color: #fbbf24;
-  }
-}
-
-:root[data-theme='dark'] .velo-ai-star-pill.is-active {
-  color: #fbbf24;
+  color: var(--ai-star-pill-active-fg);
 }
 
 .velo-ai-tag-chip {
@@ -3680,12 +3351,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   color: var(--velo-text);
 }
 
-.velo-ai-inspector__tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
 .velo-ai-inspector__tag-input-row {
   display: flex;
   gap: 6px;
@@ -3698,12 +3363,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   height: 26px;
   font-family: inherit;
   font-size: 11.5px;
-}
-
-.velo-ai-inspector__preset-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
 }
 
 .velo-ai-preset-tag-btn {
@@ -3760,7 +3419,10 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    border-color 120ms ease;
 }
 
 .velo-ai-gcard__check {
@@ -3769,7 +3431,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   left: 7px;
   z-index: 4;
   opacity: 0;
-  backdrop-filter: blur(6px);
+  background: rgba(15, 23, 42, 0.68);
 }
 
 .velo-ai-gcard:hover .velo-ai-gcard__check,
@@ -3824,9 +3486,7 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   padding: 0;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(15, 23, 42, 0.56);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 23, 42, 0.72);
   box-shadow: none;
   color: rgba(255, 255, 255, 0.88);
   font-size: 12.5px;
@@ -3881,41 +3541,15 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 }
 
 .velo-ai-tier-badge--high {
-  background: rgba(16, 185, 129, 0.9);
-  border-color: rgba(5, 150, 105, 0.95);
-  color: #ffffff;
+  background: var(--ai-tier-high-bg);
+  border-color: var(--ai-tier-high-border);
+  color: var(--ai-tier-high-fg);
 }
 
 .velo-ai-tier-badge--strong {
-  background: var(--velo-accent-soft);
-  border-color: rgba(var(--velo-accent-rgb), 0.34);
-  color: var(--velo-accent);
-}
-
-:root[data-theme='dark'] .velo-ai-tier-badge--high {
-  background: rgba(5, 150, 105, 0.92);
-  border-color: rgba(52, 211, 153, 0.45);
-  color: #ffffff;
-}
-
-:root[data-theme='dark'] .velo-ai-tier-badge--strong {
-  background: rgba(var(--velo-accent-rgb), 0.24);
-  border-color: rgba(var(--velo-accent-rgb), 0.42);
-  color: #93c5fd;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .velo-ai-tier-badge--high {
-    background: rgba(5, 150, 105, 0.92);
-    border-color: rgba(52, 211, 153, 0.45);
-    color: #ffffff;
-  }
-
-  :root:not([data-theme]) .velo-ai-tier-badge--strong {
-    background: rgba(var(--velo-accent-rgb), 0.24);
-    border-color: rgba(var(--velo-accent-rgb), 0.42);
-    color: #93c5fd;
-  }
+  background: var(--ai-tier-strong-bg);
+  border-color: var(--ai-tier-strong-border);
+  color: var(--ai-tier-strong-fg);
 }
 
 .velo-ai-footer-bar {
@@ -3994,12 +3628,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
 .velo-ai-batch-bar__count {
   font-size: 12px;
   color: var(--velo-text);
-}
-
-.velo-ai-batch-bar__tag-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .velo-ai-batch-bar__tag-input {
@@ -4211,8 +3839,6 @@ input[type='color'].velo-ai-color-picker::-moz-color-swatch,
   .velo-ai-overview__indexing-dot,
   .velo-ai-overview__failure-pill,
   .velo-ai-overview__toggle-btn,
-  .velo-ai-modality-bar__segment,
-  .velo-ai-modality-chip,
   .velo-ai-color-bubble,
   .velo-ai-color-ribbon__seg,
   .velo-ai-inspector__swatch-chip,

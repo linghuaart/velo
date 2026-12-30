@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IconCode16, IconEye16, IconFolder16, IconGrid16, IconImage16, IconSearch16, IconSidebar16, IconStarSmall16, IconTerminal16, IconTrash16 } from './icons';
 import type { EditorInfo, LayoutMode, SavedSearch, TrashResult, ViewMode } from '../types/velo';
 import type { ThemePreference } from '../theme';
 import { splitPath } from '../utils/path';
@@ -94,25 +95,16 @@ const ICONS = {
     </svg>
   ),
   eye: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4z" />
-      <circle cx="8" cy="8" r="1.8" />
-    </svg>
+    <IconEye16 />
   ),
   folder: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
-    </svg>
+    <IconFolder16 />
   ),
   terminal: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M3.5 4.5L7 8l-3.5 3.5M8 11.5h4.5" />
-    </svg>
+    <IconTerminal16 />
   ),
   code: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" />
-    </svg>
+    <IconCode16 />
   ),
   copy: (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -121,9 +113,7 @@ const ICONS = {
     </svg>
   ),
   trash: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M3 4.5h10M6.2 4.5V3.3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.5 4.5l.6 8a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8" />
-    </svg>
+    <IconTrash16 />
   ),
   layout: (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -132,18 +122,10 @@ const ICONS = {
     </svg>
   ),
   grid: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-      <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-      <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-      <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
-    </svg>
+    <IconGrid16 />
   ),
   sidebar: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="2" y="2.5" width="12" height="11" rx="2" />
-      <path d="M10 2.5v11" />
-    </svg>
+    <IconSidebar16 />
   ),
   theme: (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -152,9 +134,7 @@ const ICONS = {
     </svg>
   ),
   star: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M8 2.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L8 10.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5L8 2.5z" />
-    </svg>
+    <IconStarSmall16 />
   ),
   refresh: (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -168,11 +148,7 @@ const ICONS = {
     </svg>
   ),
   image: (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="2.5" y="3" width="11" height="10" rx="1.8" />
-      <circle cx="6" cy="6.4" r="1" />
-      <path d="M13.5 10.5l-2.8-2.8-5.2 5.3" />
-    </svg>
+    <IconImage16 />
   ),
   shield: (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -824,10 +800,7 @@ export function CommandPalette({
         ) : (
           <>
             <div className="velo-palette__search">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="7" cy="7" r="4.5" />
-                <path d="M10.5 10.5L13.5 13.5" />
-              </svg>
+              <IconSearch16 />
               <input
                 ref={inputRef}
                 type="text"

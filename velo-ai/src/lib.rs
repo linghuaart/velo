@@ -9,6 +9,19 @@ pub mod types;
 pub const EMBEDDING_DIM: usize = 768;
 pub const VALID_MRL_DIMS: [u16; 3] = [768, 512, 256];
 
+pub(crate) fn path_is_under_root(path: &str, root: &str) -> bool {
+    let norm_root = root.trim_end_matches('/');
+    if norm_root.is_empty() {
+        return false;
+    }
+    path == norm_root
+        || (path.starts_with(norm_root) && path.as_bytes().get(norm_root.len()) == Some(&b'/'))
+}
+
+pub(crate) fn path_is_under_any_folder(path: &str, folders: &[String]) -> bool {
+    folders.iter().any(|root| path_is_under_root(path, root))
+}
+
 pub use analytics::{
     browse_assets, chinese_hue_label, cluster_similar_files, compute_visual_map, library_insights,
 };

@@ -2,107 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { startNativeFileDrag } from '../utils/drag';
-
-const DEFAULT_VELO_BUNDLE_PATH = '/Applications/Velo.app';
-const COPY_FEEDBACK_DURATION_MS = 2200;
-
-let cachedDragGhostIcon: string | null = null;
-
-function getVeloDragIconDataUrl(): string | undefined {
-  if (cachedDragGhostIcon) {
-    return cachedDragGhostIcon;
-  }
-  if (typeof document === 'undefined') {
-    return undefined;
-  }
-  try {
-    const size = 64;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return undefined;
-
-    // Rounded titanium-graphite squircle tile
-    const r = 15;
-    ctx.beginPath();
-    ctx.moveTo(r + 2, 2);
-    ctx.lineTo(size - r - 2, 2);
-    ctx.quadraticCurveTo(size - 2, 2, size - 2, r + 2);
-    ctx.lineTo(size - 2, size - r - 2);
-    ctx.quadraticCurveTo(size - 2, size - 2, size - r - 2, size - 2);
-    ctx.lineTo(r + 2, size - 2);
-    ctx.quadraticCurveTo(2, size - 2, 2, size - r - 2);
-    ctx.lineTo(2, r + 2);
-    ctx.quadraticCurveTo(2, 2, r + 2, 2);
-    ctx.closePath();
-
-    const grad = ctx.createLinearGradient(0, 0, size, size);
-    grad.addColorStop(0, '#2c3038');
-    grad.addColorStop(1, '#111216');
-    ctx.fillStyle = grad;
-    ctx.fill();
-
-    // Brushed-silver geometric V
-    ctx.fillStyle = '#f2f4f8';
-    ctx.beginPath();
-    ctx.moveTo(18, 19);
-    ctx.lineTo(31, 46);
-    ctx.lineTo(35, 46);
-    ctx.lineTo(47, 19);
-    ctx.lineTo(40.5, 19);
-    ctx.lineTo(33, 36.5);
-    ctx.lineTo(25, 19);
-    ctx.closePath();
-    ctx.fill();
-
-    // Vermilion spark dot
-    ctx.fillStyle = '#ff5a36';
-    ctx.beginPath();
-    ctx.arc(47, 44, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    cachedDragGhostIcon = canvas.toDataURL('image/png');
-    return cachedDragGhostIcon;
-  } catch {
-    return undefined;
-  }
-}
-
-async function copyTextWithFallback(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to execCommand fallback for WKWebView.
-    }
-  }
-
-  if (typeof document === 'undefined' || !document.body) {
-    return false;
-  }
-
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.setAttribute('readonly', '');
-  textarea.style.position = 'fixed';
-  textarea.style.top = '-9999px';
-  textarea.style.left = '-9999px';
-  textarea.style.opacity = '0';
-
-  document.body.appendChild(textarea);
-  try {
-    textarea.focus();
-    textarea.select();
-    textarea.setSelectionRange(0, text.length);
-    return typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
-  } catch {
-    return false;
-  } finally {
-    document.body.removeChild(textarea);
-  }
-}
+import {
+  COPY_FEEDBACK_DURATION_MS,
+  DEFAULT_VELO_BUNDLE_PATH,
+  copyTextWithFallback,
+  getVeloDragIconDataUrl,
+} from '../utils/fdaHelpers';
+import { IconClose16, IconFolder16, VeloEmblem as BaseVeloEmblem } from './icons';
 
 export type PermissionOverlayProps = {
   title: string;
@@ -120,34 +26,11 @@ export type PermissionOverlayProps = {
 
 function VeloEmblem(): React.JSX.Element {
   return (
-    <svg className="velo-onboarding-emblem" viewBox="0 0 40 40" aria-hidden="true">
-      <defs>
-        <linearGradient id="velo-emblem-bg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#2c3038" />
-          <stop offset="55%" stopColor="#1c1e24" />
-          <stop offset="100%" stopColor="#111216" />
-        </linearGradient>
-        <linearGradient id="velo-emblem-v" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="100%" stopColor="#c7cbd4" />
-        </linearGradient>
-      </defs>
-      <rect
-        x="1.5"
-        y="1.5"
-        width="37"
-        height="37"
-        rx="10"
-        fill="url(#velo-emblem-bg)"
-        stroke="rgba(255,255,255,0.14)"
-        strokeWidth="1"
-      />
-      <path
-        d="M11.5 12.2L19.4 28.6L21.9 28.6L29.2 12.2L25.2 12.2L20.6 22.9L15.7 12.2Z"
-        fill="url(#velo-emblem-v)"
-      />
-      <circle cx="29.4" cy="27.4" r="2.6" fill="#ff5a36" />
-    </svg>
+    <BaseVeloEmblem
+      className="velo-onboarding-emblem"
+      bgId="velo-emblem-bg"
+      vId="velo-emblem-v"
+    />
   );
 }
 
@@ -252,9 +135,7 @@ export function PermissionOverlay({
             aria-label="关闭权限引导"
             title="关闭"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-            </svg>
+            <IconClose16 />
           </button>
         ) : null}
 
@@ -312,9 +193,7 @@ export function PermissionOverlay({
                 className="velo-btn velo-btn--ghost velo-onboarding-reveal-btn"
                 onClick={() => onRevealAppInFinder(appBundlePath)}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
-                </svg>
+                <IconFolder16 />
                 <span>在访达中定位 Velo.app</span>
               </button>
             ) : null}

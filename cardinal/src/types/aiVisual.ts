@@ -138,13 +138,3 @@ export const AI_MODALITY_COLORS: Record<FileModality, string> = {
   code: '#10b981',
   web_clip: '#ec4899',
 };
-
-export const AI_MODALITY_DISPLAY_ORDER: readonly FileModality[] = [
-  'image',
-  'pdf',
-  'document',
-  'video',
-  'audio',
-  'code',
-  'web_clip',
-];

@@ -17,20 +17,13 @@ import {
   type ModelMirror,
   type MrlDimension,
 } from '../types/ai';
+import { openExternalUrl } from '../utils/shared';
+import { formatBytes as formatByteSize } from '../utils/veloQueryFilters';
+import { PrefsToggleRow } from './PrefsToggleRow';
 import './AiModule.css';
 
-async function openExternalUrl(url: string): Promise<void> {
-  try {
-    const opener = await import('@tauri-apps/plugin-opener');
-    if (typeof opener.openUrl === 'function') {
-      await opener.openUrl(url);
-      return;
-    }
-  } catch {
-    // Fallback to browser window.open in non-Tauri environments.
-  }
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
+const formatBytes = (bytes: number): string =>
+  formatByteSize(Number.isFinite(bytes) && bytes > 0 ? bytes : 0);
 
 export type AiSettingsSectionProps = {
   config: AiConfig;
@@ -61,17 +54,6 @@ export type AiSettingsSectionProps = {
   onClearIndex: () => Promise<void> | void;
   className?: string;
 };
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
-  const gb = mb / 1024;
-  return `${gb.toFixed(2)} GB`;
-}
 
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '计算中…';
@@ -853,68 +835,28 @@ export function AiSettingsSection({
               ) : null}
             </div>
 
-            <div className="velo-prefs-row">
-              <div className="velo-prefs-row__copy">
-                <p className="velo-prefs-row__title">目录变动自动增量同步</p>
-                <p className="velo-prefs-row__desc">
-                  监控已选索引目录，新增或修改文件静置约 10 秒后静默补建索引（无变动零模型加载）。
-                </p>
-              </div>
-              <div className="velo-prefs-row__control">
-                <label className="preferences-switch velo-prefs-switch">
-                  <input
-                    type="checkbox"
-                    className="preferences-switch__input"
-                    aria-label="目录变动自动增量同步"
-                    checked={config.auto_watch_folders ?? true}
-                    onChange={(e) =>
-                      void onUpdateConfig({ auto_watch_folders: e.target.checked })
-                    }
-                  />
-                  <span className="preferences-switch__track" aria-hidden="true" />
-                </label>
-              </div>
-            </div>
+            <PrefsToggleRow
+              title="目录变动自动增量同步"
+              description="监控已选索引目录，新增或修改文件静置约 10 秒后静默补建索引（无变动零模型加载）。"
+              checked={config.auto_watch_folders ?? true}
+              onChange={(checked) => void onUpdateConfig({ auto_watch_folders: checked })}
+            />
 
-            <div className="velo-prefs-row">
-              <div className="velo-prefs-row__copy">
-                <p className="velo-prefs-row__title">macOS Vision 中文 OCR</p>
-                <p className="velo-prefs-row__desc">提取截图、报价单、扫描 PDF 中的中英文文字参与检索。</p>
-              </div>
-              <div className="velo-prefs-row__control">
-                <label className="preferences-switch velo-prefs-switch">
-                  <input
-                    type="checkbox"
-                    className="preferences-switch__input"
-                    aria-label="macOS Vision 中文 OCR"
-                    checked={config.enable_ocr}
-                    onChange={(e) => void onUpdateConfig({ enable_ocr: e.target.checked })}
-                  />
-                  <span className="preferences-switch__track" aria-hidden="true" />
-                </label>
-              </div>
-            </div>
+            <PrefsToggleRow
+              title="macOS Vision 中文 OCR"
+              description="提取截图、报价单、扫描 PDF 中的中英文文字参与检索。"
+              checked={config.enable_ocr}
+              onChange={(checked) => void onUpdateConfig({ enable_ocr: checked })}
+            />
 
-            <div className="velo-prefs-row">
-              <div className="velo-prefs-row__copy">
-                <p className="velo-prefs-row__title">音频与视频多模态索引</p>
-                <p className="velo-prefs-row__desc">依赖本机 ffmpeg 抽取 30 秒音频窗与视频关键帧（未安装自动跳过）。</p>
-              </div>
-              <div className="velo-prefs-row__control">
-                <label className="preferences-switch velo-prefs-switch">
-                  <input
-                    type="checkbox"
-                    className="preferences-switch__input"
-                    aria-label="音频与视频多模态索引"
-                    checked={config.enable_media_audio_video}
-                    onChange={(e) =>
-                      void onUpdateConfig({ enable_media_audio_video: e.target.checked })
-                    }
-                  />
-                  <span className="preferences-switch__track" aria-hidden="true" />
-                </label>
-              </div>
-            </div>
+            <PrefsToggleRow
+              title="音频与视频多模态索引"
+              description="依赖本机 ffmpeg 抽取 30 秒音频窗与视频关键帧（未安装自动跳过）。"
+              checked={config.enable_media_audio_video}
+              onChange={(checked) =>
+                void onUpdateConfig({ enable_media_audio_video: checked })
+              }
+            />
 
             <div className="velo-prefs-row">
               <div className="velo-prefs-row__copy">

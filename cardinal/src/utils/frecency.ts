@@ -1,3 +1,5 @@
+import { getStorage } from './shared';
+
 export const FRECENCY_STORAGE_KEY = 'velo.frecency';
 export const MAX_FRECENCY_ENTRIES = 300;
 export const FRECENCY_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -7,17 +9,6 @@ export type FrecencyRecord = {
   count: number;
   lastOpenedAt: number;
 };
-
-function getStorage(): Storage | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return null;
-    }
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
 
 function isValidRecord(value: unknown): value is FrecencyRecord {
   if (!value || typeof value !== 'object') {

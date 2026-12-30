@@ -86,6 +86,7 @@ pub(crate) fn is_cloud_path(path: &str) -> bool {
         || path.contains("com~apple~CloudDocs")
         || path.contains("Google Drive")
         || path.contains("Dropbox")
+        || crate::velo_actions::is_cloud_placeholder_path(Path::new(path))
 }
 
 pub(crate) fn classify_extension(ext: &str) -> Option<&'static str> {

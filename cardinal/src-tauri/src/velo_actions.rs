@@ -700,13 +700,13 @@ pub(crate) fn is_cloud_placeholder_path(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn is_dataless_file(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_dataless_file(meta: &std::fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt as MacMetadataExt;
     meta.st_flags() & SF_DATALESS != 0
 }
 
 #[cfg(not(target_os = "macos"))]
-fn is_dataless_file(_meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_dataless_file(_meta: &std::fs::Metadata) -> bool {
     false
 }
 

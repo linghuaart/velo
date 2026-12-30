@@ -104,20 +104,6 @@ fn modality_label_zh(modality: FileModality) -> &'static str {
     }
 }
 
-fn path_matches_any_folder(path: &str, folders: &[String]) -> bool {
-    if folders.is_empty() {
-        return true;
-    }
-    folders.iter().any(|root| {
-        let nr = root.trim_end_matches('/');
-        if nr.is_empty() {
-            return false;
-        }
-        path == nr
-            || (path.starts_with(nr) && path.as_bytes().get(nr.len()) == Some(&b'/'))
-    })
-}
-
 fn matches_scope(
     path: &str,
     modality: FileModality,
@@ -127,7 +113,7 @@ fn matches_scope(
     if !modalities.is_empty() && !modalities.contains(&modality) {
         return false;
     }
-    path_matches_any_folder(path, folders)
+    folders.is_empty() || crate::path_is_under_any_folder(path, folders)
 }
 
 fn is_internal_artifact_folder(name: &str) -> bool {

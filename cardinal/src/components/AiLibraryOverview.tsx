@@ -10,6 +10,7 @@ import type {
   AiLibraryInsights,
   ColorCloudItem,
 } from '../types/aiVisual';
+import { basenameOf as basename, hexEqual } from '../utils/aiFormatters';
 
 export type AiLibraryOverviewProps = {
   insights: AiLibraryInsights | null;
@@ -37,17 +38,6 @@ export type AiLibraryOverviewProps = {
   onRetryFailed?: () => Promise<void> | void;
   className?: string;
 };
-
-function basename(path: string): string {
-  const normalized = path.replace(/\/+$/, '');
-  const idx = normalized.lastIndexOf('/');
-  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
-}
-
-function hexEqual(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (!a || !b) return false;
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
 
 function isLightColor(item: ColorCloudItem): boolean {
   if (Number.isFinite(item.l) && item.l > 0) {

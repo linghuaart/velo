@@ -5,6 +5,7 @@ import type {
   SizePreset,
   SyntaxSuggestion,
 } from '../types/velo';
+import { getStorage } from './shared';
 
 export const SAVED_SEARCHES_STORAGE_KEY = 'velo.savedSearches';
 
@@ -675,17 +676,6 @@ export function applySyntaxSuggestion(
     prefix.length + insertText.length + (shouldAppendSpace && after.length === 0 ? 1 : 0);
 
   return { nextQuery, nextCursorPos };
-}
-
-function getStorage(): Storage | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return null;
-    }
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 function isValidSavedSearch(item: unknown): item is SavedSearch {

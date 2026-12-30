@@ -183,16 +183,6 @@ pub fn should_skip_path(path: &Path, excluded_patterns: &[String]) -> bool {
     false
 }
 
-fn is_under_any_folder(path: &Path, folders: &[String]) -> bool {
-    let p_str = path.to_string_lossy();
-    folders.iter().any(|root| {
-        let nr = root.trim_end_matches('/');
-        !nr.is_empty()
-            && (p_str.as_ref() == nr
-                || (p_str.starts_with(nr) && p_str.as_bytes().get(nr.len()) == Some(&b'/')))
-    })
-}
-
 /// Classifies a file path into its `FileModality` (or `None` if unsupported).
 pub fn classify_path(path: &Path, code_folders: &[String]) -> Option<FileModality> {
     let ext = path
@@ -220,7 +210,7 @@ pub fn classify_path(path: &Path, code_folders: &[String]) -> Option<FileModalit
         | "zig" => Some(FileModality::Code),
 
         "json" | "yaml" | "yml" | "toml" | "xml" | "html" | "htm" => {
-            if is_under_any_folder(path, code_folders) {
+            if crate::path_is_under_any_folder(&path.to_string_lossy(), code_folders) {
                 Some(FileModality::Code)
             } else {
                 Some(FileModality::Document)

@@ -282,18 +282,8 @@ fn matches_filters(
     if !modalities.is_empty() && !modalities.contains(&modality) {
         return false;
     }
-    if !folders.is_empty() {
-        let in_any = folders.iter().any(|root| {
-            let nr = root.trim_end_matches('/');
-            if nr.is_empty() {
-                return false;
-            }
-            path == nr
-                || (path.starts_with(nr) && path.as_bytes().get(nr.len()) == Some(&b'/'))
-        });
-        if !in_any {
-            return false;
-        }
+    if !folders.is_empty() && !crate::path_is_under_any_folder(path, folders) {
+        return false;
     }
     true
 }

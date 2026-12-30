@@ -608,6 +608,26 @@ impl AiModuleState {
         }
     }
 
+    async fn run_store_read<T, F>(&self, label: &'static str, op: F) -> Result<T, String>
+    where
+        T: Default + Send + 'static,
+        F: FnOnce(&IndexStore) -> AnyResult<T> + Send + 'static,
+    {
+        let _cfg = self.require_enabled_config()?;
+        let state_cloned = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !state_cloned.0.paths.index_db_path.exists() {
+                return Ok(T::default());
+            }
+            let store = state_cloned
+                .with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+            state_cloned.touch_activity();
+            op(&store).map_err(|e| format!("{label} failed: {e}"))
+        })
+        .await
+        .map_err(|e| format!("{label} task failed: {e}"))?
+    }
+
     fn ensure_llama_for_mode(
         &self,
         cfg: &AiConfig,
@@ -2294,56 +2314,18 @@ pub async fn ai_browse_assets(
     request: AiBrowseRequest,
     state: State<'_, AiModuleState>,
 ) -> Result<AiBrowseResponse, String> {
-    let _cfg = state.require_enabled_config()?;
-    let state_cloned = state.inner().clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        if !state_cloned.0.paths.index_db_path.exists() {
-            return Ok(AiBrowseResponse {
-                hits: Vec::new(),
-                total: 0,
-                has_more: false,
-                elapsed_ms: 0,
-            });
-        }
-        let store =
-            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
-        state_cloned.touch_activity();
-        browse_assets(&store, &request).map_err(|e| format!("AI browse assets failed: {e}"))
-    })
-    .await
-    .map_err(|e| format!("AI browse assets task failed: {e}"))?
+    state
+        .run_store_read("AI browse assets", move |store| browse_assets(store, &request))
+        .await
 }
 
 #[tauri::command]
 pub async fn ai_get_library_insights(
     state: State<'_, AiModuleState>,
 ) -> Result<AiLibraryInsights, String> {
-    let _cfg = state.require_enabled_config()?;
-    let state_cloned = state.inner().clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        if !state_cloned.0.paths.index_db_path.exists() {
-            return Ok(AiLibraryInsights {
-                total_files: 0,
-                indexed_files: 0,
-                failed_files: 0,
-                vector_count: 0,
-                modality_counts: Vec::new(),
-                color_cloud: Vec::new(),
-                subfolders: Vec::new(),
-                recent_failures: Vec::new(),
-                top_tags: Vec::new(),
-                starred_count: 0,
-            });
-        }
-        let store =
-            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
-        state_cloned.touch_activity();
-        library_insights(&store).map_err(|e| format!("AI library insights failed: {e}"))
-    })
-    .await
-    .map_err(|e| format!("AI library insights task failed: {e}"))?
+    state
+        .run_store_read("AI library insights", library_insights)
+        .await
 }
 
 #[tauri::command]
@@ -2351,26 +2333,11 @@ pub async fn ai_get_similar_clusters(
     request: AiClusterRequest,
     state: State<'_, AiModuleState>,
 ) -> Result<AiClustersResponse, String> {
-    let _cfg = state.require_enabled_config()?;
-    let state_cloned = state.inner().clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        if !state_cloned.0.paths.index_db_path.exists() {
-            return Ok(AiClustersResponse {
-                clusters: Vec::new(),
-                total_clustered_files: 0,
-                total_evaluated_files: 0,
-                elapsed_ms: 0,
-            });
-        }
-        let store =
-            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
-        state_cloned.touch_activity();
-        cluster_similar_files(&store, &request)
-            .map_err(|e| format!("AI similar clustering failed: {e}"))
-    })
-    .await
-    .map_err(|e| format!("AI similar clustering task failed: {e}"))?
+    state
+        .run_store_read("AI similar clustering", move |store| {
+            cluster_similar_files(store, &request)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -2378,25 +2345,11 @@ pub async fn ai_get_visual_map(
     request: AiVisualMapRequest,
     state: State<'_, AiModuleState>,
 ) -> Result<AiVisualMapResponse, String> {
-    let _cfg = state.require_enabled_config()?;
-    let state_cloned = state.inner().clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        if !state_cloned.0.paths.index_db_path.exists() {
-            return Ok(AiVisualMapResponse {
-                points: Vec::new(),
-                edges: Vec::new(),
-                total_candidates: 0,
-                elapsed_ms: 0,
-            });
-        }
-        let store =
-            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
-        state_cloned.touch_activity();
-        compute_visual_map(&store, &request).map_err(|e| format!("AI visual map failed: {e}"))
-    })
-    .await
-    .map_err(|e| format!("AI visual map task failed: {e}"))?
+    state
+        .run_store_read("AI visual map", move |store| {
+            compute_visual_map(store, &request)
+        })
+        .await
 }
 
 #[tauri::command]

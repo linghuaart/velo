@@ -42,16 +42,12 @@ export type UseUpdaterResult = {
   installAndRelaunch: () => Promise<void>;
 };
 
+import { toErrorMessage as formatErrorMessage } from '../utils/shared';
+
 const DEFAULT_AUTO_CHECK_DELAY_MS = 6000;
 
 function toErrorMessage(err: unknown): string {
-  if (err instanceof Error && err.message.trim().length > 0) {
-    return err.message;
-  }
-  if (typeof err === 'string' && err.trim().length > 0) {
-    return err;
-  }
-  return 'Update check failed';
+  return formatErrorMessage(err, 'Update check failed');
 }
 
 async function defaultCheckForUpdate(): Promise<UpdaterCheckResult | null> {
