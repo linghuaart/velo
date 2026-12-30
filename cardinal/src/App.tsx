@@ -8,8 +8,14 @@ import { SearchBar } from './components/SearchBar';
 import { FilesTabContent } from './components/FilesTabContent';
 import { PermissionOverlay } from './components/PermissionOverlay';
 import PreferencesOverlay, { type PreferencesSectionId } from './components/PreferencesOverlay';
-import { AiSearchPanel } from './components/AiSearchPanel';
+import { AiWorkbenchShell } from './components/AiWorkbenchShell';
 import type { AiSettingsSectionProps } from './components/AiSettingsSection';
+import type { AiSearchHit, AiSearchRequest, FileModality } from './types/ai';
+import type {
+  AiBrowseRequest,
+  AiClusterRequest,
+  AiVisualMapRequest,
+} from './types/aiVisual';
 import StatusBar from './components/StatusBar';
 import { VeloFilterBar } from './components/VeloFilterBar';
 import { PreviewInspector } from './components/PreviewInspector';
@@ -904,11 +910,14 @@ function App() {
     setEventFilterQuery,
   });
 
+  const isAiWorkbenchActive = ai.config.enabled && searchMode === 'ai' && activeTab === 'files';
+
   const navigateSelection = useStableEvent(moveSelection);
   const triggerQuickLook = useStableEvent(toggleQuickLook);
 
   useAppHotkeys({
     activeTab,
+    disabled: isAiWorkbenchActive,
     activeRowIndex,
     selectedPaths,
     selectedIndicesRef,
@@ -1067,7 +1076,7 @@ function App() {
 
       if (isVeloGlobalShortcut) {
         if (isQuickOpenDigit) {
-          if (activeTab !== 'files') return;
+          if (activeTab !== 'files' || isAiWorkbenchActive) return;
           const idx = Number(event.key) - 1;
           if (showQuickHome) {
             const targetPath = quickHomeLaunchPaths[idx];
@@ -1108,6 +1117,7 @@ function App() {
       // Enter opens selected results in ALL files result views (List / Launcher / Grid / Projects).
       if (
         activeTab === 'files' &&
+        !isAiWorkbenchActive &&
         !showQuickHome &&
         displayState === 'results' &&
         event.key === 'Enter' &&
@@ -1129,6 +1139,7 @@ function App() {
       // Grid & Projects-mode keyboard navigation (P1-3 / P1-7) — works independently of unmounted VirtualList.
       if (
         activeTab === 'files' &&
+        !isAiWorkbenchActive &&
         !showQuickHome &&
         displayState === 'results' &&
         (effectiveViewMode === 'grid' || effectiveViewMode === 'projects') &&
@@ -1228,6 +1239,7 @@ function App() {
     focusSearchInput,
     handleOpenPath,
     handleRowSelect,
+    isAiWorkbenchActive,
     isPreferencesOpen,
     layoutMode,
     onTabChange,
@@ -1437,14 +1449,17 @@ function App() {
         if (layoutMode === 'launcher') {
           setLayoutMode('workbench');
         }
+        clearSelection();
+        closeQuickLook();
         setSearchMode('ai');
       } else {
+        closeQuickLook();
         setSearchMode('fast');
         setAiInitialSimilarPath(null);
         focusSearchInput();
       }
     },
-    [ai.config.enabled, focusSearchInput, layoutMode],
+    [ai.config.enabled, clearSelection, closeQuickLook, focusSearchInput, layoutMode],
   );
 
   const handleFindSimilarFromPreview = useCallback(
@@ -1453,10 +1468,103 @@ function App() {
       if (layoutMode === 'launcher') {
         setLayoutMode('workbench');
       }
+      clearSelection();
+      closeQuickLook();
       setAiInitialSimilarPath(targetPath);
       setSearchMode('ai');
     },
-    [ai.config.enabled, layoutMode],
+    [ai.config.enabled, clearSelection, closeQuickLook, layoutMode],
+  );
+
+  const handleAiSearch = useCallback(
+    async (req: AiSearchRequest) => {
+      await ai.runSearch(req);
+    },
+    [ai.runSearch],
+  );
+
+  const handleAiBrowseAssets = useCallback(
+    async (req: AiBrowseRequest) => {
+      await ai.browseAssets(req);
+    },
+    [ai.browseAssets],
+  );
+
+  const handleAiRefreshInsights = useCallback(async () => {
+    await ai.getLibraryInsights();
+  }, [ai.getLibraryInsights]);
+
+  const handleAiLoadClusters = useCallback(
+    async (req: AiClusterRequest) => {
+      await ai.getSimilarClusters(req);
+    },
+    [ai.getSimilarClusters],
+  );
+
+  const handleAiLoadVisualMap = useCallback(
+    async (req: AiVisualMapRequest) => {
+      await ai.getVisualMap(req);
+    },
+    [ai.getVisualMap],
+  );
+
+  const handleAiRetryFailed = useCallback(async () => {
+    const reset = await ai.retryFailed();
+    if (reset > 0) {
+      showToast(`已重新排队 ${reset} 个失败文件`);
+    }
+  }, [ai.retryFailed, showToast]);
+
+  const handleAiFindSimilar = useCallback(
+    async (targetPath: string, opts?: { colorHex?: string | null; limit?: number }) => {
+      await ai.findSimilar(targetPath, opts);
+    },
+    [ai.findSimilar],
+  );
+
+  const handleAiSearchByImageFile = useCallback(
+    async (
+      file: File,
+      opts?: {
+        colorHex?: string | null;
+        colorTolerance?: number | null;
+        modalities?: FileModality[];
+        limit?: number;
+      },
+    ) => {
+      await ai.searchByImageFile(file, opts);
+    },
+    [ai.searchByImageFile],
+  );
+
+  const handleAiSearchClipboardImage = useCallback(
+    async (opts?: { limit?: number; colorHex?: string | null }) => {
+      await ai.searchClipboardImage(opts);
+    },
+    [ai.searchClipboardImage],
+  );
+
+  const handleAiQuickLook = useCallback(async (hit: AiSearchHit) => {
+    if (!hit.path || typeof invoke !== 'function') return;
+    try {
+      await invoke('toggle_quicklook', { items: [{ path: hit.path }] });
+    } catch (err) {
+      console.error('Failed to toggle Quick Look for AI hit', err);
+    }
+  }, []);
+
+  const handleAiCopyImage = useCallback(
+    async (hit: AiSearchHit) => {
+      await handleCopyImage(hit.path);
+    },
+    [handleCopyImage],
+  );
+
+  const handleAiRevealInFinder = useCallback(
+    (hit: AiSearchHit) => {
+      handleRevealInFinder(hit.path);
+    },
+    [handleRevealInFinder],
   );
 
   const aiSettingsSectionProps: AiSettingsSectionProps = useMemo(
@@ -1576,7 +1684,6 @@ function App() {
   const mainContainerClassName = `container${
     layoutMode === 'launcher' ? ' container--launcher' : ''
   }`;
-  const isAiWorkbenchActive = ai.config.enabled && searchMode === 'ai' && activeTab === 'files';
   const showInspector =
     !isAiWorkbenchActive &&
     activeTab === 'files' &&
@@ -1764,33 +1871,40 @@ function App() {
         <div className="velo-workbench-body">
           {isAiWorkbenchActive ? (
             <div className="velo-ai-workbench-host">
-              <AiSearchPanel
+              <AiWorkbenchShell
                 config={ai.config}
                 status={ai.status}
                 searchResponse={ai.searchResponse}
+                browseResponse={ai.browseResponse}
+                insights={ai.insights}
+                clustersResponse={ai.clustersResponse}
+                visualMapResponse={ai.visualMapResponse}
+                indexProgress={ai.indexProgress}
                 isSearching={ai.isSearching}
+                isBrowsing={ai.isBrowsing}
+                isLoadingInsights={ai.isLoadingInsights}
+                isLoadingClusters={ai.isLoadingClusters}
+                isLoadingMap={ai.isLoadingMap}
+                isRetryingFailed={ai.isRetryingFailed}
                 error={ai.error}
                 onClearError={ai.clearError}
-                onSearch={async (req) => {
-                  await ai.runSearch(req);
-                }}
-                onFindSimilar={async (targetPath, opts) => {
-                  await ai.findSimilar(targetPath, opts);
-                }}
-                onSearchByImageFile={async (file, opts) => {
-                  await ai.searchByImageFile(file, opts);
-                }}
-                onSearchClipboardImage={async (opts) => {
-                  await ai.searchClipboardImage(opts);
-                }}
+                onSearch={handleAiSearch}
+                onBrowseAssets={handleAiBrowseAssets}
+                onRefreshInsights={handleAiRefreshInsights}
+                onLoadClusters={handleAiLoadClusters}
+                onLoadVisualMap={handleAiLoadVisualMap}
+                onRetryFailed={handleAiRetryFailed}
+                onFindSimilar={handleAiFindSimilar}
+                onSearchByImageFile={handleAiSearchByImageFile}
+                onSearchClipboardImage={handleAiSearchClipboardImage}
                 onOpenHit={ai.openHit}
-                onCopyImage={async (hit) => {
-                  await handleCopyImage(hit.path);
-                }}
-                onRevealInFinder={(hit) => {
-                  handleRevealInFinder(hit.path);
-                }}
+                onQuickLook={handleAiQuickLook}
+                onCopyImage={handleAiCopyImage}
+                onRevealInFinder={handleAiRevealInFinder}
                 onOpenAiSettings={handleOpenAiSettings}
+                onStartIndex={ai.startIndex}
+                onPauseIndex={ai.pauseIndex}
+                onResumeIndex={ai.resumeIndex}
                 initialSimilarPath={aiInitialSimilarPath}
               />
             </div>

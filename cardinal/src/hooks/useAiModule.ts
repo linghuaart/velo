@@ -17,6 +17,15 @@ import {
   type FileModality,
   type ModelMirror,
 } from '../types/ai';
+import type {
+  AiBrowseRequest,
+  AiBrowseResponse,
+  AiClusterRequest,
+  AiClustersResponse,
+  AiLibraryInsights,
+  AiVisualMapRequest,
+  AiVisualMapResponse,
+} from '../types/aiVisual';
 
 const STATUS_POLL_INTERVAL_MS = 2500;
 
@@ -90,7 +99,16 @@ export type UseAiModuleResult = {
   downloadProgress: AiDownloadProgress | null;
   indexProgress: AiIndexProgress | null;
   searchResponse: AiSearchResponse | null;
+  browseResponse: AiBrowseResponse | null;
+  insights: AiLibraryInsights | null;
+  clustersResponse: AiClustersResponse | null;
+  visualMapResponse: AiVisualMapResponse | null;
   isSearching: boolean;
+  isBrowsing: boolean;
+  isLoadingInsights: boolean;
+  isLoadingClusters: boolean;
+  isLoadingMap: boolean;
+  isRetryingFailed: boolean;
   isLoadingConfig: boolean;
   isLoadingStatus: boolean;
   error: string | null;
@@ -118,6 +136,11 @@ export type UseAiModuleResult = {
   runSearch: (
     request: Partial<AiSearchRequest> & { query?: string },
   ) => Promise<AiSearchResponse | null>;
+  browseAssets: (request: AiBrowseRequest) => Promise<AiBrowseResponse | null>;
+  getLibraryInsights: () => Promise<AiLibraryInsights | null>;
+  getSimilarClusters: (request: AiClusterRequest) => Promise<AiClustersResponse | null>;
+  getVisualMap: (request: AiVisualMapRequest) => Promise<AiVisualMapResponse | null>;
+  retryFailed: () => Promise<number>;
   findSimilar: (
     path: string,
     options?: { colorHex?: string | null; limit?: number },
@@ -148,13 +171,23 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
   const [downloadProgress, setDownloadProgress] = useState<AiDownloadProgress | null>(null);
   const [indexProgress, setIndexProgress] = useState<AiIndexProgress | null>(null);
   const [searchResponse, setSearchResponse] = useState<AiSearchResponse | null>(null);
+  const [browseResponse, setBrowseResponse] = useState<AiBrowseResponse | null>(null);
+  const [insights, setInsights] = useState<AiLibraryInsights | null>(null);
+  const [clustersResponse, setClustersResponse] = useState<AiClustersResponse | null>(null);
+  const [visualMapResponse, setVisualMapResponse] = useState<AiVisualMapResponse | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [isBrowsing, setIsBrowsing] = useState(false);
+  const [isLoadingInsights, setIsLoadingInsights] = useState(false);
+  const [isLoadingClusters, setIsLoadingClusters] = useState(false);
+  const [isLoadingMap, setIsLoadingMap] = useState(false);
+  const [isRetryingFailed, setIsRetryingFailed] = useState(false);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
   const [isLoadingStatus, setIsLoadingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const configRef = useRef<AiConfig>(config);
   configRef.current = config;
+  const hasLoadedInsightsRef = useRef(false);
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -208,6 +241,10 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
           setDownloadProgress(null);
           setIndexProgress(null);
           setSearchResponse(null);
+          setBrowseResponse(null);
+          setInsights(null);
+          setClustersResponse(null);
+          setVisualMapResponse(null);
           setStatus((prev) =>
             prev
               ? {
@@ -234,6 +271,10 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
           setDownloadProgress(null);
           setIndexProgress(null);
           setSearchResponse(null);
+          setBrowseResponse(null);
+          setInsights(null);
+          setClustersResponse(null);
+          setVisualMapResponse(null);
           setStatus((prev) =>
             prev
               ? {
@@ -310,6 +351,17 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
             }
             if (!payload.is_indexing) {
               void refreshStatus();
+              if (hasLoadedInsightsRef.current) {
+                void invoke<AiLibraryInsights>('ai_get_library_insights')
+                  .then((nextInsights) => {
+                    if (!cancelled) {
+                      setInsights(nextInsights);
+                    }
+                  })
+                  .catch(() => {
+                    // Best-effort refresh after indexing completes.
+                  });
+              }
             }
           },
         );
@@ -544,11 +596,105 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
       await invoke('ai_clear_index');
       setIndexProgress(null);
       setSearchResponse(null);
+      setBrowseResponse(null);
+      setInsights(null);
+      setClustersResponse(null);
+      setVisualMapResponse(null);
       await refreshStatus();
     } catch (err) {
       setError(toErrorMessage(err, '清空 AI 索引失败'));
     }
   }, [isTauri, refreshStatus]);
+
+  const browseAssets = useCallback(
+    async (request: AiBrowseRequest): Promise<AiBrowseResponse | null> => {
+      if (!isTauri || !configRef.current.enabled) return null;
+      setIsBrowsing(true);
+      setError(null);
+      try {
+        const res = await invoke<AiBrowseResponse>('ai_browse_assets', { request });
+        setBrowseResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, '浏览 AI 素材库失败'));
+        return null;
+      } finally {
+        setIsBrowsing(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const getLibraryInsights = useCallback(async (): Promise<AiLibraryInsights | null> => {
+    if (!isTauri || !configRef.current.enabled) return null;
+    hasLoadedInsightsRef.current = true;
+    setIsLoadingInsights(true);
+    try {
+      const res = await invoke<AiLibraryInsights>('ai_get_library_insights');
+      setInsights(res);
+      return res;
+    } catch (err) {
+      setError(toErrorMessage(err, '读取 AI 图库统计失败'));
+      return null;
+    } finally {
+      setIsLoadingInsights(false);
+    }
+  }, [isTauri]);
+
+  const getSimilarClusters = useCallback(
+    async (request: AiClusterRequest): Promise<AiClustersResponse | null> => {
+      if (!isTauri || !configRef.current.enabled) return null;
+      setIsLoadingClusters(true);
+      setError(null);
+      try {
+        const res = await invoke<AiClustersResponse>('ai_get_similar_clusters', { request });
+        setClustersResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, '计算相似款聚类失败'));
+        return null;
+      } finally {
+        setIsLoadingClusters(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const getVisualMap = useCallback(
+    async (request: AiVisualMapRequest): Promise<AiVisualMapResponse | null> => {
+      if (!isTauri || !configRef.current.enabled) return null;
+      setIsLoadingMap(true);
+      setError(null);
+      try {
+        const res = await invoke<AiVisualMapResponse>('ai_get_visual_map', { request });
+        setVisualMapResponse(res);
+        return res;
+      } catch (err) {
+        setError(toErrorMessage(err, '计算语义星图失败'));
+        return null;
+      } finally {
+        setIsLoadingMap(false);
+      }
+    },
+    [isTauri],
+  );
+
+  const retryFailed = useCallback(async (): Promise<number> => {
+    if (!isTauri || !configRef.current.enabled) return 0;
+    setIsRetryingFailed(true);
+    setError(null);
+    try {
+      const resetCount = await invoke<number>('ai_retry_failed');
+      await refreshStatus();
+      await getLibraryInsights();
+      return typeof resetCount === 'number' ? resetCount : 0;
+    } catch (err) {
+      setError(toErrorMessage(err, '重试失败文件出错'));
+      return 0;
+    } finally {
+      setIsRetryingFailed(false);
+    }
+  }, [getLibraryInsights, isTauri, refreshStatus]);
 
   const runSearch = useCallback(
     async (
@@ -685,7 +831,16 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
     downloadProgress,
     indexProgress,
     searchResponse,
+    browseResponse,
+    insights,
+    clustersResponse,
+    visualMapResponse,
     isSearching,
+    isBrowsing,
+    isLoadingInsights,
+    isLoadingClusters,
+    isLoadingMap,
+    isRetryingFailed,
     isLoadingConfig,
     isLoadingStatus,
     error,
@@ -711,6 +866,11 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
     cancelIndex,
     clearIndex,
     runSearch,
+    browseAssets,
+    getLibraryInsights,
+    getSimilarClusters,
+    getVisualMap,
+    retryFailed,
     findSimilar,
     searchByImageFile,
     searchClipboardImage,

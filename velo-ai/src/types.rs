@@ -199,6 +199,164 @@ pub struct IndexStats {
     pub db_size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiBrowseSort {
+    #[default]
+    Recent,
+    Name,
+    Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiBrowseRequest {
+    pub modalities: Vec<FileModality>,
+    pub folders: Vec<String>,
+    pub color_hex: Option<String>,
+    pub color_tolerance: Option<f32>,
+    pub sort: AiBrowseSort,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+impl Default for AiBrowseRequest {
+    fn default() -> Self {
+        Self {
+            modalities: Vec::new(),
+            folders: Vec::new(),
+            color_hex: None,
+            color_tolerance: None,
+            sort: AiBrowseSort::Recent,
+            offset: 0,
+            limit: 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiBrowseResponse {
+    pub hits: Vec<AiSearchHit>,
+    pub total: usize,
+    pub has_more: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModalityCount {
+    pub modality: FileModality,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColorCloudItem {
+    pub hex: String,
+    pub label: String,
+    pub l: f32,
+    pub a: f32,
+    pub b: f32,
+    pub count: usize,
+    pub sample_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubfolderCount {
+    pub path: String,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedFileItem {
+    pub path: String,
+    pub filename: String,
+    pub modality: FileModality,
+    pub error: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiLibraryInsights {
+    pub total_files: usize,
+    pub indexed_files: usize,
+    pub failed_files: usize,
+    pub vector_count: usize,
+    pub modality_counts: Vec<ModalityCount>,
+    pub color_cloud: Vec<ColorCloudItem>,
+    pub subfolders: Vec<SubfolderCount>,
+    pub recent_failures: Vec<FailedFileItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiClusterRequest {
+    pub threshold: Option<f32>,
+    pub min_size: Option<usize>,
+    pub max_clusters: Option<usize>,
+    pub modalities: Vec<FileModality>,
+    pub folders: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiSimilarCluster {
+    pub id: String,
+    pub title: String,
+    pub avg_similarity: f32,
+    pub dominant_colors: Vec<DominantColor>,
+    pub members: Vec<AiSearchHit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiClustersResponse {
+    pub clusters: Vec<AiSimilarCluster>,
+    pub total_clustered_files: usize,
+    pub total_evaluated_files: usize,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiVisualMapRequest {
+    pub modalities: Vec<FileModality>,
+    pub folders: Vec<String>,
+    pub limit: Option<usize>,
+    pub focus_path: Option<String>,
+    pub neighbor_k: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiVisualMapPoint {
+    pub path: String,
+    pub filename: String,
+    pub modality: FileModality,
+    pub x: f32,
+    pub y: f32,
+    pub primary_hex: Option<String>,
+    pub dominant_colors: Vec<DominantColor>,
+    pub folder: String,
+    pub modified_ts: i64,
+    pub size_bytes: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub excerpt: Option<String>,
+    pub similarity_to_focus: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiVisualMapEdge {
+    pub source_path: String,
+    pub target_path: String,
+    pub similarity: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiVisualMapResponse {
+    pub points: Vec<AiVisualMapPoint>,
+    pub edges: Vec<AiVisualMapEdge>,
+    pub total_candidates: usize,
+    pub elapsed_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +374,13 @@ mod tests {
         assert_eq!(serde_json::to_string(&ModelMirror::HfMirror).unwrap(), "\"hf_mirror\"");
         assert_eq!(serde_json::to_string(&FileModality::WebClip).unwrap(), "\"web_clip\"");
         assert_eq!(serde_json::to_string(&MatchSource::VisualSimilar).unwrap(), "\"visual_similar\"");
+        assert_eq!(serde_json::to_string(&AiBrowseSort::Recent).unwrap(), "\"recent\"");
+        assert_eq!(serde_json::to_string(&AiBrowseSort::Name).unwrap(), "\"name\"");
+        assert_eq!(serde_json::to_string(&AiBrowseSort::Size).unwrap(), "\"size\"");
+
+        let browse: AiBrowseRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(browse.sort, AiBrowseSort::Recent);
+        assert_eq!(browse.limit, 60);
 
         assert_eq!(normalize_mrl_dim(128), 256);
         assert_eq!(normalize_mrl_dim(512), 512);

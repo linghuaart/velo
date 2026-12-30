@@ -8,7 +8,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::EMBEDDING_DIM;
 use crate::cjk::tokenize_for_fts;
-use crate::types::{DominantColor, FileModality, FolderIndexSummary, IndexStats};
+use crate::types::{
+    DominantColor, FailedFileItem, FileModality, FolderIndexSummary, IndexStats,
+};
 
 const SCHEMA_VERSION: &str = "1";
 
@@ -52,6 +54,41 @@ pub struct FileRecord {
     pub dominant_colors: Vec<DominantColor>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedFileSummary {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub folder_root: String,
+    pub modality: FileModality,
+    pub mtime: i64,
+    pub size: u64,
+    pub dominant_colors: Vec<DominantColor>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub excerpt: Option<String>,
+    pub loc: Option<f64>,
+    pub loc_end: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrimaryFileVector {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub folder_root: String,
+    pub modality: FileModality,
+    pub mtime: i64,
+    pub size: u64,
+    pub dominant_colors: Vec<DominantColor>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub excerpt: Option<String>,
+    pub loc: Option<f64>,
+    pub loc_end: Option<f64>,
+    pub vec: Vec<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -752,6 +789,150 @@ impl IndexStore {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Lists all indexed files enriched with their first segment excerpt/OCR preview.
+    pub fn list_indexed_file_summaries(&self) -> Result<Vec<IndexedFileSummary>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.path, f.filename, f.folder_root, f.modality, f.mtime, f.size,
+                    f.colors_json, f.width, f.height,
+                    COALESCE(NULLIF(TRIM(s.excerpt), ''), NULLIF(TRIM(s.ocr_text), '')),
+                    s.loc, s.loc_end
+             FROM files f
+             LEFT JOIN segments s ON s.id = (
+                 SELECT s2.id FROM segments s2
+                 WHERE s2.file_id = f.id
+                 ORDER BY
+                     CASE
+                         WHEN NULLIF(TRIM(s2.excerpt), '') IS NOT NULL
+                           OR NULLIF(TRIM(s2.ocr_text), '') IS NOT NULL THEN 0
+                         ELSE 1
+                     END ASC,
+                     s2.id ASC
+                 LIMIT 1
+             )
+             WHERE f.state = 'indexed'
+             ORDER BY f.mtime DESC, f.path ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let colors_json: Option<String> = r.get(7)?;
+            let width: Option<i64> = r.get(8)?;
+            let height: Option<i64> = r.get(9)?;
+            Ok(IndexedFileSummary {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                filename: r.get(2)?,
+                folder_root: r.get(3)?,
+                modality: FileModality::from_db_str(&r.get::<_, String>(4)?),
+                mtime: r.get(5)?,
+                size: r.get::<_, i64>(6)?.max(0) as u64,
+                dominant_colors: parse_colors(colors_json.as_deref()),
+                width: width.map(|v| v.max(0) as u32),
+                height: height.map(|v| v.max(0) as u32),
+                excerpt: r.get(10)?,
+                loc: r.get(11)?,
+                loc_end: r.get(12)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Loads one primary embedding vector per indexed file (preferring image segments, then earliest segment).
+    pub fn load_primary_file_vectors(&self) -> Result<Vec<PrimaryFileVector>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.path, f.filename, f.folder_root, f.modality, f.mtime, f.size,
+                    f.colors_json, f.width, f.height,
+                    COALESCE(NULLIF(TRIM(s.excerpt), ''), NULLIF(TRIM(s.ocr_text), '')),
+                    s.loc, s.loc_end, s.vec
+             FROM files f
+             JOIN segments s ON s.id = (
+                 SELECT s2.id FROM segments s2
+                 WHERE s2.file_id = f.id
+                   AND s2.vec IS NOT NULL
+                   AND length(s2.vec) >= 2
+                 ORDER BY
+                     CASE WHEN s2.segment_kind = 'image' THEN 0 ELSE 1 END ASC,
+                     s2.id ASC
+                 LIMIT 1
+             )
+             WHERE f.state = 'indexed'
+             ORDER BY f.mtime DESC, f.path ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let colors_json: Option<String> = r.get(7)?;
+            let width: Option<i64> = r.get(8)?;
+            let height: Option<i64> = r.get(9)?;
+            let blob: Vec<u8> = r.get(13)?;
+            Ok(PrimaryFileVector {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                filename: r.get(2)?,
+                folder_root: r.get(3)?,
+                modality: FileModality::from_db_str(&r.get::<_, String>(4)?),
+                mtime: r.get(5)?,
+                size: r.get::<_, i64>(6)?.max(0) as u64,
+                dominant_colors: parse_colors(colors_json.as_deref()),
+                width: width.map(|v| v.max(0) as u32),
+                height: height.map(|v| v.max(0) as u32),
+                excerpt: r.get(10)?,
+                loc: r.get(11)?,
+                loc_end: r.get(12)?,
+                vec: decode_vec_f16_to_f32(&blob),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Returns the most recent failed files with their error details.
+    pub fn list_recent_failures(&self, limit: usize) -> Result<Vec<FailedFileItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT path, filename, modality, COALESCE(error_detail, ''), updated_at
+             FROM files
+             WHERE state = 'failed'
+             ORDER BY updated_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(FailedFileItem {
+                path: r.get(0)?,
+                filename: r.get(1)?,
+                modality: FileModality::from_db_str(&r.get::<_, String>(2)?),
+                error: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Resets all failed file rows back to `pending` so they will be retried on the next index pass.
+    pub fn reset_failed_files(&self) -> Result<usize> {
+        let now = now_unix_secs();
+        let conn = self.conn.lock();
+        let updated = conn.execute(
+            "UPDATE files
+             SET state = 'pending', error_detail = NULL, updated_at = ?1
+             WHERE state = 'failed'",
+            params![now],
+        )?;
+        Ok(updated)
     }
 }
 

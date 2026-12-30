@@ -36,6 +36,7 @@ use std::{
 use tauri::{AppHandle, Emitter, State};
 use tracing::{error, info, warn};
 use velo_ai::{
+    analytics::{browse_assets, cluster_similar_files, compute_visual_map, library_insights},
     color::{extract_dominant_colors_from_bytes, extract_dominant_colors_from_path, image_dimensions},
     extractors::{
         DiscoveredFile, chunk_text, extract_text_file, scan_folders, sha256_file_bounded,
@@ -43,8 +44,10 @@ use velo_ai::{
     searcher::HybridSearcher,
     store::{FileUpsert, IndexStore, SegmentInput},
     types::{
-        AiConfig, AiSearchRequest, AiSearchResponse, DominantColor, FileModality,
-        FolderIndexSummary, IndexStats, ModelMirror,
+        AiBrowseRequest, AiBrowseResponse, AiClusterRequest, AiClustersResponse, AiConfig,
+        AiLibraryInsights, AiSearchRequest, AiSearchResponse, AiVisualMapRequest,
+        AiVisualMapResponse, DominantColor, FileModality, FolderIndexSummary, IndexStats,
+        ModelMirror,
     },
 };
 use velo_ai_runtime::{
@@ -895,7 +898,7 @@ impl IndexWorkSink for VeloIndexWorkSink {
                 df.modality,
                 df.mtime,
                 df.size,
-                &err.to_string(),
+                &format!("{err:#}"),
             );
         }
 
@@ -903,6 +906,42 @@ impl IndexWorkSink for VeloIndexWorkSink {
         std::thread::sleep(INDEX_FILE_THROTTLE);
         result
     }
+}
+
+fn transcode_image_to_jpeg_via_sips(path: &Path) -> Option<Vec<u8>> {
+    struct TempFileGuard(PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "velo-ai-sips-{}-{unique}.jpg",
+        std::process::id()
+    ));
+    let _guard = TempFileGuard(tmp.clone());
+
+    let output = Command::new("/usr/bin/sips")
+        .arg("-s")
+        .arg("format")
+        .arg("jpeg")
+        .arg("-Z")
+        .arg("1024")
+        .arg(path)
+        .arg("--out")
+        .arg(&tmp)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let bytes = std::fs::read(&tmp).ok()?;
+    if bytes.is_empty() { None } else { Some(bytes) }
 }
 
 impl VeloIndexWorkSink {
@@ -921,13 +960,22 @@ impl VeloIndexWorkSink {
 
         match df.modality {
             FileModality::Image => {
+                // Fast pure-Rust path handles JPEG/PNG/WebP/GIF/BMP/TIFF natively with zero subprocesses.
+                // Fall back to macOS `sips` only for exotic codecs (e.g. HEIC/HEIF/AVIF/JXL) when needed.
+                let mut fallback_jpeg: Option<Vec<u8>> = None;
                 if let Some((w, h)) = image_dimensions(&df.path) {
                     width = Some(w);
                     height = Some(h);
                 }
                 if let Ok(colors) = extract_dominant_colors_from_path(&df.path) {
                     dominant_colors = colors;
+                } else if let Some(jpeg) = transcode_image_to_jpeg_via_sips(&df.path) {
+                    if let Ok(colors) = extract_dominant_colors_from_bytes(&jpeg) {
+                        dominant_colors = colors;
+                    }
+                    fallback_jpeg = Some(jpeg);
                 }
+
                 let ocr_text = if self.cfg.enable_ocr {
                     extract_image_ocr_text(&df.path).ok().flatten()
                 } else {
@@ -935,10 +983,43 @@ impl VeloIndexWorkSink {
                 };
 
                 let vec = if self.media_model_ready && df.size <= MAX_INDEX_IMAGE_BYTES {
-                    let bytes = std::fs::read(&df.path)
-                        .with_context(|| format!("failed to read image {}", df.path.display()))?;
-                    let mime = detect_image_mime(&bytes);
-                    Some(embedder.embed_image_bytes(&bytes, mime)?)
+                    if let Some(jpeg) = fallback_jpeg.as_deref() {
+                        Some(
+                            embedder
+                                .embed_image_bytes(jpeg, "image/jpeg")
+                                .with_context(|| format!("failed to embed image {filename}"))?,
+                        )
+                    } else {
+                        let bytes = std::fs::read(&df.path).with_context(|| {
+                            format!("failed to read image {}", df.path.display())
+                        })?;
+                        let mime = detect_image_mime(&bytes);
+                        match embedder.embed_image_bytes(&bytes, mime) {
+                            Ok(v) => Some(v),
+                            Err(primary_err) => {
+                                // Only try `sips` transcode if pure-Rust image decode itself failed.
+                                if let Some(jpeg) = transcode_image_to_jpeg_via_sips(&df.path) {
+                                    if dominant_colors.is_empty()
+                                        && let Ok(colors) =
+                                            extract_dominant_colors_from_bytes(&jpeg)
+                                    {
+                                        dominant_colors = colors;
+                                    }
+                                    Some(
+                                        embedder
+                                            .embed_image_bytes(&jpeg, "image/jpeg")
+                                            .with_context(|| {
+                                                format!("failed to embed transcoded image {filename}")
+                                            })?,
+                                    )
+                                } else {
+                                    return Err(primary_err).with_context(|| {
+                                        format!("failed to embed image {filename} ({mime})")
+                                    });
+                                }
+                            }
+                        }
+                    }
                 } else {
                     let fallback_text = ocr_text.as_deref().unwrap_or(filename);
                     Some(embedder.embed_document(filename, fallback_text)?)
@@ -1586,12 +1667,11 @@ pub async fn ai_pick_folders(app_handle: AppHandle) -> Result<Vec<String>, Strin
     .map_err(|e| format!("Multi-folder picker task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn ai_start_index(
+fn start_index_job(
     app: AppHandle,
     folders: Option<Vec<String>>,
-    force_reindex: Option<bool>,
-    state: State<'_, AiModuleState>,
+    force_reindex: bool,
+    state: AiModuleState,
 ) -> Result<(), String> {
     let cfg = state.require_enabled_config()?;
     let target_folders =
@@ -1618,9 +1698,8 @@ pub async fn ai_start_index(
     *state.0.index_control.lock() = Some(Arc::clone(&control));
     *state.0.current_file.lock() = None;
 
-    let force = force_reindex.unwrap_or(false);
     let media_ready = model_status.media_model_ready;
-    let state_cloned = state.inner().clone();
+    let state_cloned = state.clone();
     let target_mode = if media_ready {
         RuntimeMode::Multimodal
     } else {
@@ -1693,7 +1772,7 @@ pub async fn ai_start_index(
                 store: Arc::clone(&store),
                 cfg: cfg.clone(),
                 media_model_ready: media_ready,
-                force_reindex: force,
+                force_reindex,
                 control: Arc::clone(&control),
                 state: state_cloned.clone(),
             };
@@ -1718,6 +1797,21 @@ pub async fn ai_start_index(
         })?;
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_start_index(
+    app: AppHandle,
+    folders: Option<Vec<String>>,
+    force_reindex: Option<bool>,
+    state: State<'_, AiModuleState>,
+) -> Result<(), String> {
+    start_index_job(
+        app,
+        folders,
+        force_reindex.unwrap_or(false),
+        state.inner().clone(),
+    )
 }
 
 #[tauri::command]
@@ -1973,6 +2067,163 @@ pub async fn ai_open_hit(
         .map_err(|e| format!("Open AI hit task failed: {e}"))?
 }
 
+#[tauri::command]
+pub async fn ai_browse_assets(
+    request: AiBrowseRequest,
+    state: State<'_, AiModuleState>,
+) -> Result<AiBrowseResponse, String> {
+    let _cfg = state.require_enabled_config()?;
+    let state_cloned = state.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if !state_cloned.0.paths.index_db_path.exists() {
+            return Ok(AiBrowseResponse {
+                hits: Vec::new(),
+                total: 0,
+                has_more: false,
+                elapsed_ms: 0,
+            });
+        }
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        state_cloned.touch_activity();
+        browse_assets(&store, &request).map_err(|e| format!("AI browse assets failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI browse assets task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_get_library_insights(
+    state: State<'_, AiModuleState>,
+) -> Result<AiLibraryInsights, String> {
+    let _cfg = state.require_enabled_config()?;
+    let state_cloned = state.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if !state_cloned.0.paths.index_db_path.exists() {
+            return Ok(AiLibraryInsights {
+                total_files: 0,
+                indexed_files: 0,
+                failed_files: 0,
+                vector_count: 0,
+                modality_counts: Vec::new(),
+                color_cloud: Vec::new(),
+                subfolders: Vec::new(),
+                recent_failures: Vec::new(),
+            });
+        }
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        state_cloned.touch_activity();
+        library_insights(&store).map_err(|e| format!("AI library insights failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI library insights task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_get_similar_clusters(
+    request: AiClusterRequest,
+    state: State<'_, AiModuleState>,
+) -> Result<AiClustersResponse, String> {
+    let _cfg = state.require_enabled_config()?;
+    let state_cloned = state.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if !state_cloned.0.paths.index_db_path.exists() {
+            return Ok(AiClustersResponse {
+                clusters: Vec::new(),
+                total_clustered_files: 0,
+                total_evaluated_files: 0,
+                elapsed_ms: 0,
+            });
+        }
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        state_cloned.touch_activity();
+        cluster_similar_files(&store, &request)
+            .map_err(|e| format!("AI similar clustering failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI similar clustering task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_get_visual_map(
+    request: AiVisualMapRequest,
+    state: State<'_, AiModuleState>,
+) -> Result<AiVisualMapResponse, String> {
+    let _cfg = state.require_enabled_config()?;
+    let state_cloned = state.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if !state_cloned.0.paths.index_db_path.exists() {
+            return Ok(AiVisualMapResponse {
+                points: Vec::new(),
+                edges: Vec::new(),
+                total_candidates: 0,
+                elapsed_ms: 0,
+            });
+        }
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        state_cloned.touch_activity();
+        compute_visual_map(&store, &request).map_err(|e| format!("AI visual map failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI visual map task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_retry_failed(
+    app: AppHandle,
+    state: State<'_, AiModuleState>,
+) -> Result<usize, String> {
+    let cfg = state.require_enabled_config()?;
+    if state.0.is_indexing.load(Ordering::Acquire) {
+        return Err("AI indexing is already in progress".to_string());
+    }
+
+    let state_cloned = state.inner().clone();
+    let (reset_count, fallback_folders) = tauri::async_runtime::spawn_blocking(move || {
+        if !state_cloned.0.paths.index_db_path.exists() {
+            return Ok::<(usize, Vec<String>), String>((0, Vec::new()));
+        }
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        let reset = store
+            .reset_failed_files()
+            .map_err(|e| format!("Failed to reset failed AI files: {e}"))?;
+        let summary_folders = if reset > 0 {
+            store
+                .folder_summaries()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.path)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok((reset, summary_folders))
+    })
+    .await
+    .map_err(|e| format!("AI retry failed task failed: {e}"))??;
+
+    if reset_count > 0 {
+        let target_folders = if !cfg.indexed_folders.is_empty() {
+            cfg.indexed_folders
+        } else {
+            fallback_folders
+        };
+        if !target_folders.is_empty() {
+            start_index_job(app, Some(target_folders), false, state.inner().clone())?;
+        }
+    }
+
+    Ok(reset_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2102,5 +2353,395 @@ mod tests {
         assert_eq!(store.stats().unwrap().failed_files, 0);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_sink_records_full_error_chain_and_resets_cleanly() {
+        struct NestedFailingEmbedder;
+        impl EmbedderBackend for NestedFailingEmbedder {
+            fn embed_text_query(&self, _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("root cause"))
+            }
+            fn embed_code_query(&self, _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("root cause"))
+            }
+            fn embed_document(&self, _: &str, _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("root text cause")).context("outer doc wrapper")
+            }
+            fn embed_image_bytes(&self, _: &[u8], _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("llama-server HTTP 500: tokenize error"))
+                    .context("multimodal request failed")
+            }
+            fn embed_audio_bytes(&self, _: &[u8], _: &str) -> AnyResult<Vec<f32>> {
+                Err(anyhow!("root cause"))
+            }
+            fn mode(&self) -> RuntimeMode {
+                RuntimeMode::Multimodal
+            }
+            fn shutdown(&self) {}
+        }
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("velo-ai-fail-detail-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let sample = root.join("enamel.webp");
+        // Minimal valid WebP RIFF header + small RGB payload via `velo_ai` / raw bytes (failure happens in embedder).
+        std::fs::write(&sample, b"RIFF\x10\x00\x00\x00WEBPVP8 ").unwrap();
+
+        let state = AiModuleState::with_paths(AiPaths::from_root(root.clone()));
+        state.0.config.write().enabled = true;
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+        let control = Arc::new(IndexWorkerControl::new());
+        assert!(control.try_begin(1));
+
+        let path_str = sample.to_string_lossy().into_owned();
+        let mut map = HashMap::new();
+        map.insert(
+            path_str.clone(),
+            DiscoveredFile {
+                path: sample.clone(),
+                folder_root: root.to_string_lossy().into_owned(),
+                modality: FileModality::Image,
+                mtime: 42,
+                size: 16,
+            },
+        );
+
+        let sink = VeloIndexWorkSink {
+            files_by_path: map,
+            store: Arc::clone(&store),
+            cfg: AiConfig {
+                enabled: true,
+                enable_ocr: false,
+                ..AiConfig::default()
+            },
+            media_model_ready: true,
+            force_reindex: true,
+            control: Arc::clone(&control),
+            state,
+        };
+
+        assert!(sink.process_item(&path_str, &NestedFailingEmbedder).is_err());
+        let failures = store.list_recent_failures(5).unwrap();
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0].error.contains("llama-server HTTP 500: tokenize error"),
+            "expected full cause chain in error_detail, got: {}",
+            failures[0].error
+        );
+        assert_eq!(store.reset_failed_files().unwrap(), 1);
+        assert_eq!(store.stats().unwrap().failed_files, 0);
+        assert!(store.needs_reindex(&path_str, 42, 16).unwrap());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "Requires locally downloaded EmbeddingGemma 2 models, llama-server, and real enamel .webp samples"]
+    fn live_end_to_end_enamel_visual_studio_smoke() {
+        struct CleanupGuard {
+            tmp_root: PathBuf,
+            llama: Arc<LlamaRuntime>,
+        }
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                self.llama.terminate();
+                let _ = std::fs::remove_dir_all(&self.tmp_root);
+            }
+        }
+
+        let default_paths = AiPaths::default_paths();
+        let model_status = inspect_models(&default_paths.models_dir);
+        assert!(
+            model_status.text_model_ready && model_status.media_model_ready,
+            "Both text and mmproj EmbeddingGemma 2 models must be downloaded in {}",
+            default_paths.models_dir.display()
+        );
+
+        let photo_dir = PathBuf::from("/Users/jason/Desktop/图片");
+        let sample_names = [
+            "2.[景之蓝]包富贵的✨这支发簪配旗袍真的很绝❗️(2025年08月15日16时51分39秒).webp",
+            "5.[景之蓝]中式美学｜祥云发簪，让好运缀在青丝间～(2025年08月13日17时37分12秒).webp",
+            "4.[景之蓝]好看的胸针挑花眼💫(2025年10月05日18时27分46秒).webp",
+            "6.[景之蓝]胸针合集｜小预算❗️且有温度的教师节礼物🎁(2025年09月03日16时26分28秒).webp",
+            "16.绿度母.webp",
+            "17.白度母.webp",
+            "4.[景之蓝]紫蝶🦋秋天第一条项链❗️绝了～(2025年09月18日19时54分12秒).webp",
+            "3.[景之蓝]万万没想到！双11耳钉活动这么简单直接❗️(2025年10月24日19时57分25秒).webp",
+            "1.[景之蓝]非遗珐琅婚嫁礼｜伏羲龙凤玉盘太🉑了✨(2026年05月02日10时48分22秒).webp",
+            "2.[景之蓝]非遗珐琅婚嫁礼｜伏羲龙凤玉盘太🉑了✨(2026年05月02日10时48分22秒).webp",
+        ];
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_root = std::env::temp_dir().join(format!("velo-ai-live-e2e-{unique}"));
+        std::fs::create_dir_all(&tmp_root).unwrap();
+        let tmp_db = tmp_root.join("index.sqlite");
+
+        // Strictly read-only models from default_paths.models_dir; temporary SQLite DB in /tmp!
+        let llama = Arc::new(LlamaRuntime::with_app_bin_dir(
+            default_paths.models_dir.clone(),
+            None,
+            Some(default_paths.app_bin_dir.clone()),
+        ));
+        let _guard = CleanupGuard {
+            tmp_root: tmp_root.clone(),
+            llama: Arc::clone(&llama),
+        };
+
+        let store = Arc::new(IndexStore::open(&tmp_db).unwrap());
+        let state = AiModuleState::with_paths(AiPaths {
+            config_path: tmp_root.join("config.json"),
+            models_dir: default_paths.models_dir.clone(),
+            index_db_path: tmp_db.clone(),
+            app_bin_dir: default_paths.app_bin_dir.clone(),
+        });
+        state.0.config.write().enabled = true;
+        let control = Arc::new(IndexWorkerControl::new());
+        assert!(control.try_begin(sample_names.len()));
+
+        let mut files_by_path = HashMap::new();
+        let mut paths_list = Vec::new();
+        for name in &sample_names {
+            let p = photo_dir.join(name);
+            assert!(p.is_file(), "missing real test photo: {}", p.display());
+            let meta = std::fs::metadata(&p).unwrap();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let p_str = p.to_string_lossy().into_owned();
+            files_by_path.insert(
+                p_str.clone(),
+                DiscoveredFile {
+                    path: p,
+                    folder_root: photo_dir.to_string_lossy().into_owned(),
+                    modality: FileModality::Image,
+                    mtime,
+                    size: meta.len(),
+                },
+            );
+            paths_list.push(p_str);
+        }
+
+        let sink = VeloIndexWorkSink {
+            files_by_path,
+            store: Arc::clone(&store),
+            cfg: AiConfig {
+                enabled: true,
+                enable_ocr: false,
+                ..AiConfig::default()
+            },
+            media_model_ready: true,
+            force_reindex: true,
+            control: Arc::clone(&control),
+            state,
+        };
+
+        // 1. Index all 10 real .webp photos via VeloIndexWorkSink + real EmbeddingGemma 2.
+        let t_index = Instant::now();
+        for p in &paths_list {
+            sink.process_item(p, llama.as_ref())
+                .unwrap_or_else(|e| panic!("failed to index {p}: {e:#}"));
+        }
+        let index_elapsed = t_index.elapsed();
+
+        let stats = store.stats().unwrap();
+        println!(
+            "[LIVE E2E] Indexed {} files in {:.2}s (failed={}, vectors={})",
+            stats.indexed_files,
+            index_elapsed.as_secs_f64(),
+            stats.failed_files,
+            stats.vector_count
+        );
+        assert_eq!(stats.indexed_files, sample_names.len());
+        assert_eq!(stats.failed_files, 0);
+        assert_eq!(stats.vector_count, sample_names.len());
+
+        let primary_vecs = store.load_primary_file_vectors().unwrap();
+        assert_eq!(primary_vecs.len(), sample_names.len());
+        for pv in &primary_vecs {
+            assert_eq!(pv.vec.len(), velo_ai::EMBEDDING_DIM);
+            assert!(pv.vec.iter().all(|v| v.is_finite()));
+            let norm: f32 = pv.vec.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 0.02, "non-unit norm {norm} for {}", pv.filename);
+            assert!(
+                !pv.dominant_colors.is_empty(),
+                "expected Lab dominant colors for {}",
+                pv.filename
+            );
+            assert!(pv.width.is_some() && pv.height.is_some());
+        }
+
+        // 2. Semantic retrieval (pure visual cosine + production HybridSearcher)
+        let searcher = HybridSearcher::new(Arc::clone(&store));
+        searcher.load_vectors().unwrap();
+
+        let queries = [
+            ("发簪", "发簪"),
+            ("胸针", "胸针"),
+            ("绿度母", "绿度母"),
+        ];
+        for (query, expected_substr) in queries {
+            let qvec = llama.embed_text_query(query).unwrap();
+            assert_eq!(qvec.len(), velo_ai::EMBEDDING_DIM);
+
+            // Pure cosine ranking (no filename/FTS boost)
+            let mut pure_ranked: Vec<(&str, f32)> = primary_vecs
+                .iter()
+                .map(|pv| {
+                    let dot: f32 = pv.vec.iter().zip(&qvec).map(|(a, b)| a * b).sum();
+                    (pv.filename.as_str(), dot)
+                })
+                .collect();
+            pure_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let pure_top3: Vec<String> = pure_ranked
+                .iter()
+                .take(3)
+                .map(|(name, cos)| format!("{name} ({cos:.4})"))
+                .collect();
+            println!("[LIVE E2E] Pure cosine top-3 for \"{query}\": {}", pure_top3.join(" | "));
+            assert!(
+                pure_ranked
+                    .iter()
+                    .take(3)
+                    .any(|(name, _)| name.contains(expected_substr)),
+                "Pure visual cosine top-3 for '{query}' missed '{expected_substr}': {pure_top3:?}"
+            );
+
+            // Production hybrid ranking
+            let req = AiSearchRequest {
+                query: query.to_string(),
+                modalities: vec![FileModality::Image],
+                folders: Vec::new(),
+                color_hex: None,
+                color_tolerance: None,
+                similar_to_path: None,
+                query_image_base64: None,
+                code_only: false,
+                mrl_dim: Some(768),
+                limit: 5,
+            };
+            let res = searcher.search(&req, Some(&qvec)).unwrap();
+            let hybrid_top3: Vec<String> = res
+                .hits
+                .iter()
+                .take(3)
+                .map(|h| {
+                    format!(
+                        "{} (score={:.3}, cos={:.4})",
+                        h.filename,
+                        h.score,
+                        h.cosine.unwrap_or(0.0)
+                    )
+                })
+                .collect();
+            println!("[LIVE E2E] Hybrid top-3 for \"{query}\": {}", hybrid_top3.join(" | "));
+            assert!(
+                res.hits
+                    .iter()
+                    .take(3)
+                    .any(|h| h.filename.contains(expected_substr)),
+                "Hybrid top-3 for '{query}' missed '{expected_substr}': {hybrid_top3:?}"
+            );
+        }
+
+        // 3. Browse assets
+        let browse = browse_assets(&store, &AiBrowseRequest::default()).unwrap();
+        assert_eq!(browse.total, sample_names.len());
+        assert_eq!(browse.hits.len(), sample_names.len());
+
+        // 4. Library insights & real enamel Color Cloud
+        let insights = library_insights(&store).unwrap();
+        println!(
+            "[LIVE E2E] Color Cloud ({} clusters): {}",
+            insights.color_cloud.len(),
+            insights
+                .color_cloud
+                .iter()
+                .map(|c| format!("{} {} ({}x)", c.label, c.hex, c.count))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert_eq!(insights.indexed_files, sample_names.len());
+        assert_eq!(insights.failed_files, 0);
+        assert!(!insights.color_cloud.is_empty());
+
+        // 5. Visual similarity clustering
+        let clusters = cluster_similar_files(
+            &store,
+            &AiClusterRequest {
+                threshold: Some(0.75),
+                min_size: Some(2),
+                max_clusters: Some(20),
+                modalities: Vec::new(),
+                folders: Vec::new(),
+            },
+        )
+        .unwrap();
+        println!(
+            "[LIVE E2E] Clusters (threshold=0.75): {} clusters, {}/{} files clustered ({}ms)",
+            clusters.clusters.len(),
+            clusters.total_clustered_files,
+            clusters.total_evaluated_files,
+            clusters.elapsed_ms
+        );
+        for c in &clusters.clusters {
+            println!(
+                "  - [{}] avg_sim={:.4} members={:?}",
+                c.title,
+                c.avg_similarity,
+                c.members.iter().map(|m| m.filename.as_str()).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(clusters.total_evaluated_files, sample_names.len());
+        assert!(!clusters.clusters.is_empty(), "expected at least one real enamel cluster");
+
+        // 6. 2D semantic constellation map with focus_path = 16.绿度母.webp
+        let focus_tara = photo_dir.join("16.绿度母.webp").to_string_lossy().into_owned();
+        let vmap = compute_visual_map(
+            &store,
+            &AiVisualMapRequest {
+                modalities: Vec::new(),
+                folders: Vec::new(),
+                limit: Some(100),
+                focus_path: Some(focus_tara),
+                neighbor_k: Some(4),
+            },
+        )
+        .unwrap();
+        println!(
+            "[LIVE E2E] Visual Map: {} points, {} edges ({}ms); nearest to 绿度母: {:?}",
+            vmap.points.len(),
+            vmap.edges.len(),
+            vmap.elapsed_ms,
+            vmap.edges
+                .iter()
+                .map(|e| format!(
+                    "{} ({:.4})",
+                    Path::new(&e.target_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&e.target_path),
+                    e.similarity
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(vmap.points.len(), sample_names.len());
+        assert_eq!(vmap.edges.len(), 4);
+        assert!(
+            vmap.points
+                .iter()
+                .all(|pt| pt.x.is_finite() && pt.y.is_finite() && (0.0..=1.0).contains(&pt.x) && (0.0..=1.0).contains(&pt.y))
+        );
+
+        llama.terminate();
     }
 }

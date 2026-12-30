@@ -1,8 +1,11 @@
 //! On-demand `llama-server` process manager and EmbeddingGemma 2 HTTP client.
 //!
 //! Verified against `/opt/homebrew/bin/llama-server` (version 1.1.0, build 12774):
-//! - Endpoints: `GET /health`, `POST /embedding`, `POST /embeddings`, `POST /v1/embeddings`
-//! - Media marker in `libmtmd.1.dylib`: `<__media__>`
+//! - Endpoints: `GET /health`, `GET /props`, `POST /embedding`, `POST /embeddings`, `POST /v1/embeddings`
+//! - Dynamic media marker: build 12774 randomizes `media_marker` per process unless
+//!   `LLAMA_MEDIA_MARKER` is set, and exposes the active value at `GET /props` (`"media_marker"`).
+//!   We read it from `GET /props` after `/health` (falling back to `<__media__>` if omitted)
+//!   so randomized marker defense stays intact and requests never fail tokenization.
 //! - Native multimodal prompt object keys: `prompt_string`, `multimodal_data`
 //! - Flags: `-m`, `--mmproj`, `--no-mmproj`, `--embedding`, `--pooling mean`,
 //!   `--embd-normalize 2`, `--host 127.0.0.1`, `--port`, `-ngl all`, `--flash-attn auto`,
@@ -16,11 +19,15 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    io::Cursor,
+    collections::VecDeque,
+    io::{Cursor, Read},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tracing::{debug, info, warn};
@@ -44,7 +51,13 @@ pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default per-request embedding timeout.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
-const MEDIA_MARKER: &str = "<__media__>";
+/// Default fallback media marker if a `llama-server` build omits `media_marker` from `/props`.
+pub const DEFAULT_MEDIA_MARKER: &str = "<__media__>";
+
+/// Maximum bytes retained from `llama-server` stderr for diagnostic error messages.
+const STDERR_TAIL_CAPACITY: usize = 8 * 1024;
+/// Maximum bytes appended to an error string when reporting `llama-server` stderr.
+const STDERR_ERROR_SNIPPET_BYTES: usize = 1536;
 
 /// Strict memory lifecycle modes for `llama-server`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -382,17 +395,38 @@ pub fn build_text_embedding_payload(text: &str) -> Value {
     })
 }
 
-/// Builds the JSON payload for multimodal embedding (image or audio) via `POST /embedding`.
+/// Builds the JSON payload for multimodal embedding (image or audio) via `POST /embedding`
+/// using the default fallback marker `<__media__>`.
 ///
-/// Uses build 12774's verified `<__media__>` marker and `prompt_string` / `multimodal_data` keys.
+/// Prefer [`build_multimodal_embedding_payload_with_marker`] with the live server's
+/// `GET /props` `"media_marker"` value on `llama-server` build 12774+.
 pub fn build_multimodal_embedding_payload(raw_bytes: &[u8]) -> Value {
+    build_multimodal_embedding_payload_with_marker(raw_bytes, DEFAULT_MEDIA_MARKER)
+}
+
+/// Builds the JSON payload for multimodal embedding (image or audio) via `POST /embedding`
+/// using the server's active `media_marker` (from `GET /props`).
+pub fn build_multimodal_embedding_payload_with_marker(
+    raw_bytes: &[u8],
+    media_marker: &str,
+) -> Value {
     let b64 = BASE64_STANDARD.encode(raw_bytes);
     json!({
         "content": {
-            "prompt_string": MEDIA_MARKER,
+            "prompt_string": media_marker,
             "multimodal_data": [b64]
         }
     })
+}
+
+/// Extracts the active `media_marker` string from a `llama-server` `GET /props` JSON body.
+pub fn parse_props_media_marker(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    value
+        .get("media_marker")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// Parses an embedding vector from any supported `llama-server` response format:
@@ -445,10 +479,63 @@ fn extract_f32_vector(val: &Value) -> Result<Vec<f32>> {
     Ok(out)
 }
 
+#[derive(Clone, Default)]
+struct StderrTail {
+    buf: Arc<Mutex<VecDeque<u8>>>,
+}
+
+impl StderrTail {
+    fn new() -> Self {
+        Self {
+            buf: Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_CAPACITY))),
+        }
+    }
+
+    fn spawn_drain<R: Read + Send + 'static>(&self, mut reader: R) {
+        let buf = Arc::clone(&self.buf);
+        let _ = std::thread::Builder::new()
+            .name("llama-server-stderr".to_string())
+            .spawn(move || {
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut guard = buf.lock();
+                            for &byte in &chunk[..n] {
+                                if guard.len() == STDERR_TAIL_CAPACITY {
+                                    guard.pop_front();
+                                }
+                                guard.push_back(byte);
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
+    fn snippet(&self, max_bytes: usize) -> String {
+        let guard = self.buf.lock();
+        if guard.is_empty() {
+            return String::new();
+        }
+        let skip = guard.len().saturating_sub(max_bytes);
+        let bytes: Vec<u8> = guard.iter().copied().skip(skip).collect();
+        String::from_utf8_lossy(&bytes).trim().to_string()
+    }
+}
+
+enum EmbeddingRequest<'a> {
+    Text(&'a str),
+    Multimodal(&'a [u8]),
+}
+
 struct RunningProcess {
     child: Child,
     port: u16,
     mode: RuntimeMode,
+    media_marker: String,
+    stderr_tail: StderrTail,
 }
 
 impl RunningProcess {
@@ -459,6 +546,15 @@ impl RunningProcess {
         }
         let _ = self.child.wait();
         info!(pid, mode = ?self.mode, "stopped llama-server cleanly");
+    }
+
+    fn format_with_stderr(&self, message: String) -> String {
+        let tail = self.stderr_tail.snippet(STDERR_ERROR_SNIPPET_BYTES);
+        if tail.is_empty() {
+            message
+        } else {
+            format!("{message}\nllama-server stderr tail:\n{tail}")
+        }
     }
 }
 
@@ -603,9 +699,14 @@ impl LlamaRuntime {
     ///   (to avoid restart thrash while indexing); call [`Self::shutdown`] to tear down `Multimodal`.
     /// - `Multimodal`: upgrades from `QueryTextOnly` if needed by killing it cleanly first.
     pub fn ensure_mode(&self, target: RuntimeMode) -> Result<u16> {
+        let (port, _marker, _stderr) = self.ensure_mode_session(target)?;
+        Ok(port)
+    }
+
+    fn ensure_mode_session(&self, target: RuntimeMode) -> Result<(u16, String, StderrTail)> {
         if target == RuntimeMode::Stopped {
             self.shutdown();
-            return Ok(0);
+            return Ok((0, DEFAULT_MEDIA_MARKER.to_string(), StderrTail::default()));
         }
 
         if self.terminated.load(Ordering::Acquire) {
@@ -623,7 +724,11 @@ impl LlamaRuntime {
                                 && existing.mode == RuntimeMode::Multimodal);
                         if compatible {
                             self.mark_used();
-                            return Ok(existing.port);
+                            return Ok((
+                                existing.port,
+                                existing.media_marker.clone(),
+                                existing.stderr_tail.clone(),
+                            ));
                         }
                     }
                     Ok(Some(status)) => {
@@ -658,7 +763,11 @@ impl LlamaRuntime {
                                 && existing.mode == RuntimeMode::Multimodal);
                         if compatible {
                             self.mark_used();
-                            return Ok(existing.port);
+                            return Ok((
+                                existing.port,
+                                existing.media_marker.clone(),
+                                existing.stderr_tail.clone(),
+                            ));
                         }
                     }
                     Ok(Some(status)) => {
@@ -703,24 +812,42 @@ impl LlamaRuntime {
             "starting on-demand llama-server"
         );
 
-        let child = Command::new(&server_path)
+        let mut child = Command::new(&server_path)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("failed to spawn {}", server_path.display()))?;
+
+        let stderr_tail = StderrTail::new();
+        if let Some(stderr) = child.stderr.take() {
+            stderr_tail.spawn_drain(stderr);
+        }
 
         let mut proc = RunningProcess {
             child,
             port,
             mode: target,
+            media_marker: DEFAULT_MEDIA_MARKER.to_string(),
+            stderr_tail: stderr_tail.clone(),
         };
 
         if let Err(err) = self.wait_until_healthy(&mut proc, start_gen) {
+            let err_msg = proc.format_with_stderr(err.to_string());
             proc.kill_and_reap();
-            return Err(err);
+            bail!("{err_msg}");
         }
+
+        if target == RuntimeMode::Multimodal {
+            if let Some(marker) = self.fetch_media_marker(port) {
+                debug!(marker = %marker, "fetched llama-server media_marker from /props");
+                proc.media_marker = marker;
+            } else {
+                warn!("failed to read media_marker from /props; falling back to default {DEFAULT_MEDIA_MARKER}");
+            }
+        }
+        let media_marker = proc.media_marker.clone();
 
         let aborted_proc = {
             let mut guard = self.process.lock();
@@ -739,7 +866,17 @@ impl LlamaRuntime {
             aborted.kill_and_reap();
             bail!("llama-server startup cancelled by shutdown");
         }
-        Ok(port)
+        Ok((port, media_marker, stderr_tail))
+    }
+
+    fn fetch_media_marker(&self, port: u16) -> Option<String> {
+        let url = format!("http://127.0.0.1:{port}/props");
+        let resp = self.health_agent.get(&url).call().ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        let body = resp.into_body().read_to_string().ok()?;
+        parse_props_media_marker(&body)
     }
 
     fn resolve_model_path(&self, filename: &str, expected_bytes: u64) -> Result<PathBuf> {
@@ -784,8 +921,14 @@ impl LlamaRuntime {
         )
     }
 
-    fn post_embedding(&self, mode: RuntimeMode, payload: &Value) -> Result<Vec<f32>> {
-        let port = self.ensure_mode(mode)?;
+    fn post_embedding(&self, mode: RuntimeMode, request: EmbeddingRequest<'_>) -> Result<Vec<f32>> {
+        let (port, media_marker, stderr_tail) = self.ensure_mode_session(mode)?;
+        let payload = match request {
+            EmbeddingRequest::Text(text) => build_text_embedding_payload(text),
+            EmbeddingRequest::Multimodal(raw_bytes) => {
+                build_multimodal_embedding_payload_with_marker(raw_bytes, &media_marker)
+            }
+        };
         let url = format!("http://127.0.0.1:{port}/embedding");
         let _ = self.request_timeout;
 
@@ -793,8 +936,15 @@ impl LlamaRuntime {
             .http_agent
             .post(&url)
             .header("Content-Type", "application/json")
-            .send_json(payload)
-            .with_context(|| format!("POST {url} failed"))?;
+            .send_json(&payload)
+            .map_err(|err| {
+                let tail = stderr_tail.snippet(STDERR_ERROR_SNIPPET_BYTES);
+                if tail.is_empty() {
+                    anyhow!("POST {url} failed: {err}")
+                } else {
+                    anyhow!("POST {url} failed: {err}\nllama-server stderr tail:\n{tail}")
+                }
+            })?;
 
         let status = resp.status().as_u16();
         let body = resp
@@ -803,7 +953,13 @@ impl LlamaRuntime {
             .context("failed to read embedding response body")?;
 
         if status != 200 {
-            bail!("llama-server /embedding returned HTTP {status}: {body}");
+            let tail = stderr_tail.snippet(STDERR_ERROR_SNIPPET_BYTES);
+            if tail.is_empty() {
+                bail!("llama-server /embedding returned HTTP {status}: {body}");
+            }
+            bail!(
+                "llama-server /embedding returned HTTP {status}: {body}\nllama-server stderr tail:\n{tail}"
+            );
         }
 
         self.mark_used();
@@ -817,7 +973,13 @@ impl LlamaRuntime {
         if let Some(old) = guard.take() {
             old.kill_and_reap();
         }
-        *guard = Some(RunningProcess { child, port, mode });
+        *guard = Some(RunningProcess {
+            child,
+            port,
+            mode,
+            media_marker: DEFAULT_MEDIA_MARKER.to_string(),
+            stderr_tail: StderrTail::default(),
+        });
         self.mark_used();
     }
 
@@ -829,33 +991,31 @@ impl LlamaRuntime {
 
 impl EmbedderBackend for LlamaRuntime {
     fn embed_text_query(&self, query: &str) -> Result<Vec<f32>> {
-        let payload = build_text_embedding_payload(&format_search_query(query));
-        self.post_embedding(RuntimeMode::QueryTextOnly, &payload)
+        let formatted = format_search_query(query);
+        self.post_embedding(RuntimeMode::QueryTextOnly, EmbeddingRequest::Text(&formatted))
     }
 
     fn embed_code_query(&self, query: &str) -> Result<Vec<f32>> {
-        let payload = build_text_embedding_payload(&format_code_query(query));
-        self.post_embedding(RuntimeMode::QueryTextOnly, &payload)
+        let formatted = format_code_query(query);
+        self.post_embedding(RuntimeMode::QueryTextOnly, EmbeddingRequest::Text(&formatted))
     }
 
     fn embed_document(&self, title: &str, content: &str) -> Result<Vec<f32>> {
-        let payload = build_text_embedding_payload(&format_document(title, content));
-        self.post_embedding(RuntimeMode::QueryTextOnly, &payload)
+        let formatted = format_document(title, content);
+        self.post_embedding(RuntimeMode::QueryTextOnly, EmbeddingRequest::Text(&formatted))
     }
 
     fn embed_image_bytes(&self, bytes: &[u8], _mime_type: &str) -> Result<Vec<f32>> {
         let budget = self.image_token_budget();
         let resized_jpeg = resize_for_embeddinggemma(bytes, budget)?;
-        let payload = build_multimodal_embedding_payload(&resized_jpeg);
-        self.post_embedding(RuntimeMode::Multimodal, &payload)
+        self.post_embedding(RuntimeMode::Multimodal, EmbeddingRequest::Multimodal(&resized_jpeg))
     }
 
     fn embed_audio_bytes(&self, bytes: &[u8], _mime_type: &str) -> Result<Vec<f32>> {
         if bytes.is_empty() {
             bail!("audio bytes are empty");
         }
-        let payload = build_multimodal_embedding_payload(bytes);
-        self.post_embedding(RuntimeMode::Multimodal, &payload)
+        self.post_embedding(RuntimeMode::Multimodal, EmbeddingRequest::Multimodal(bytes))
     }
 
     fn mode(&self) -> RuntimeMode {
@@ -1047,6 +1207,8 @@ mod tests {
                 child,
                 port,
                 mode: RuntimeMode::QueryTextOnly,
+                media_marker: DEFAULT_MEDIA_MARKER.to_string(),
+                stderr_tail: StderrTail::default(),
             };
             let res = rt_bg.wait_until_healthy(&mut proc, start_gen);
             if res.is_err() {
@@ -1089,5 +1251,172 @@ mod tests {
             err.to_string().contains("terminated"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn parses_props_media_marker_and_builds_dynamic_payload() {
+        let props = r#"{"media_marker":"<__media_AbCdEf1234__>","modalities":{"vision":true}}"#;
+        let marker = parse_props_media_marker(props).expect("expected media_marker");
+        assert_eq!(marker, "<__media_AbCdEf1234__>");
+        assert_eq!(parse_props_media_marker(r#"{"media_marker":""}"#), None);
+        assert_eq!(parse_props_media_marker(r#"{"other":true}"#), None);
+        assert_eq!(parse_props_media_marker("not json"), None);
+
+        let payload = build_multimodal_embedding_payload_with_marker(&[1, 2, 3], &marker);
+        assert_eq!(payload["content"]["prompt_string"], marker);
+        assert_eq!(payload["content"]["multimodal_data"][0], "AQID");
+
+        let fallback = build_multimodal_embedding_payload(&[1, 2, 3]);
+        assert_eq!(fallback["content"]["prompt_string"], DEFAULT_MEDIA_MARKER);
+    }
+
+    #[test]
+    fn stderr_tail_caps_buffer_and_keeps_newest_bytes() {
+        let tail = StderrTail::new();
+        let data = vec![b'a'; STDERR_TAIL_CAPACITY + 50];
+        let mut payload = data;
+        payload.extend_from_slice(b"\nFINAL_ERR");
+        tail.spawn_drain(Cursor::new(payload));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !tail.snippet(64).contains("FINAL_ERR") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let snippet = tail.snippet(64);
+        assert!(snippet.ends_with("FINAL_ERR"), "unexpected snippet: {snippet}");
+        assert!(tail.buf.lock().len() <= STDERR_TAIL_CAPACITY);
+    }
+
+    #[test]
+    fn resize_for_embeddinggemma_decodes_webp() {
+        let img = image::RgbImage::from_pixel(640, 480, image::Rgb([40, 140, 120]));
+        let mut raw_webp = Cursor::new(Vec::new());
+        img.write_to(&mut raw_webp, ImageFormat::WebP).unwrap();
+
+        let resized_jpeg = resize_for_embeddinggemma(raw_webp.get_ref(), 280).unwrap();
+        let decoded = image::load_from_memory(&resized_jpeg).unwrap();
+        assert_eq!(decoded.width() % IMAGE_PATCH_ALIGN, 0);
+        assert_eq!(decoded.height() % IMAGE_PATCH_ALIGN, 0);
+        assert!((decoded.width() / IMAGE_PATCH_ALIGN) * (decoded.height() / IMAGE_PATCH_ALIGN) <= 280);
+    }
+
+    /// Live end-to-end verification against downloaded EmbeddingGemma 2 models and real photos.
+    /// Run explicitly with:
+    /// `cargo test -p velo-ai-runtime -- --ignored live_multimodal_embedding --nocapture`
+    #[test]
+    #[ignore]
+    fn live_multimodal_embedding_end_to_end() {
+        let home = std::env::var("HOME").expect("HOME env var");
+        let model_dir = PathBuf::from(&home)
+            .join("Library/Application Support/com.velo.search/ai/models");
+        let img_dir = PathBuf::from("/Users/jason/Desktop/图片");
+        let hairpin_path =
+            img_dir.join("2.[景之蓝]包富贵的✨这支发簪配旗袍真的很绝❗️(2025年08月15日16时51分39秒).webp");
+        let brooch_path =
+            img_dir.join("4.[景之蓝]好看的胸针挑花眼💫(2025年10月05日18时27分46秒).webp");
+        let tara_path = img_dir.join("16.绿度母.webp");
+
+        let runtime = LlamaRuntime::new(model_dir, None);
+        let cosine = |a: &[f32], b: &[f32]| -> f32 {
+            let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+            let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+            dot / (na * nb)
+        };
+
+        let hp_vec = runtime
+            .embed_image_bytes(&std::fs::read(&hairpin_path).unwrap(), "image/webp")
+            .expect("embed hairpin webp");
+        let br_vec = runtime
+            .embed_image_bytes(&std::fs::read(&brooch_path).unwrap(), "image/webp")
+            .expect("embed brooch webp");
+        let tr_vec = runtime
+            .embed_image_bytes(&std::fs::read(&tara_path).unwrap(), "image/webp")
+            .expect("embed tara webp");
+
+        let q_hp = runtime.embed_text_query("中式发簪头饰").expect("q_hp");
+        let q_br = runtime.embed_text_query("蓝色珐琅胸针").expect("q_br");
+        let q_tr = runtime.embed_text_query("绿度母佛像唐卡").expect("q_tr");
+
+        let c_hp_tr = cosine(&hp_vec, &tr_vec);
+        let c_hp_br = cosine(&hp_vec, &br_vec);
+        let c_br_tr = cosine(&br_vec, &tr_vec);
+        println!("IMG-IMG: cos(hairpin,tara)={c_hp_tr:.4} cos(hairpin,brooch)={c_hp_br:.4} cos(brooch,tara)={c_br_tr:.4}");
+        println!(
+            "q_hairpin -> hairpin={:.4} brooch={:.4} tara={:.4}",
+            cosine(&q_hp, &hp_vec),
+            cosine(&q_hp, &br_vec),
+            cosine(&q_hp, &tr_vec)
+        );
+        println!(
+            "q_brooch  -> hairpin={:.4} brooch={:.4} tara={:.4}",
+            cosine(&q_br, &hp_vec),
+            cosine(&q_br, &br_vec),
+            cosine(&q_br, &tr_vec)
+        );
+        println!(
+            "q_tara    -> hairpin={:.4} brooch={:.4} tara={:.4}",
+            cosine(&q_tr, &hp_vec),
+            cosine(&q_tr, &br_vec),
+            cosine(&q_tr, &tr_vec)
+        );
+
+        assert_eq!(hp_vec.len(), EMBEDDING_DIM);
+        assert!(
+            c_hp_tr < 0.90,
+            "expected hairpin and green tara images to be visually distinct, got {c_hp_tr:.4}"
+        );
+        assert!(
+            cosine(&q_hp, &hp_vec) > cosine(&q_hp, &tr_vec),
+            "expected q_hairpin to prefer hairpin over green tara"
+        );
+        assert!(
+            cosine(&q_tr, &tr_vec) > cosine(&q_tr, &hp_vec)
+                && cosine(&q_tr, &tr_vec) > cosine(&q_tr, &br_vec),
+            "expected q_tara to rank green tara #1"
+        );
+
+        // Verify audio WAV embedding through the exact same live runtime path.
+        let sr: u32 = 16000;
+        let make_wav = |freq: f32| -> Vec<u8> {
+            let num_samples = sr as usize;
+            let data_len = (num_samples * 2) as u32;
+            let mut buf = Vec::with_capacity(44 + data_len as usize);
+            buf.extend_from_slice(b"RIFF");
+            buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+            buf.extend_from_slice(b"WAVEfmt ");
+            buf.extend_from_slice(&16u32.to_le_bytes());
+            buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+            buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+            buf.extend_from_slice(&sr.to_le_bytes());
+            buf.extend_from_slice(&(sr * 2).to_le_bytes());
+            buf.extend_from_slice(&2u16.to_le_bytes());
+            buf.extend_from_slice(&16u16.to_le_bytes());
+            buf.extend_from_slice(b"data");
+            buf.extend_from_slice(&data_len.to_le_bytes());
+            for i in 0..num_samples {
+                let s = (16000.0 * (2.0 * std::f32::consts::PI * freq * (i as f32) / (sr as f32)).sin()) as i16;
+                buf.extend_from_slice(&s.to_le_bytes());
+            }
+            buf
+        };
+        let a440 = runtime
+            .embed_audio_bytes(&make_wav(440.0), "audio/wav")
+            .expect("embed 440Hz wav");
+        let a880 = runtime
+            .embed_audio_bytes(&make_wav(880.0), "audio/wav")
+            .expect("embed 880Hz wav");
+        let c_audio = cosine(&a440, &a880);
+        println!(
+            "AUDIO: dim={} cos(440Hz,880Hz)={c_audio:.4} cos(440Hz,hairpin)={:.4}",
+            a440.len(),
+            cosine(&a440, &hp_vec)
+        );
+        assert_eq!(a440.len(), EMBEDDING_DIM);
+        assert!(c_audio < 0.999, "expected distinct audio vectors, got {c_audio:.4}");
+
+        runtime.shutdown();
+        assert_eq!(runtime.mode(), RuntimeMode::Stopped);
     }
 }

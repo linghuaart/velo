@@ -1,3 +1,4 @@
+pub mod analytics;
 pub mod cjk;
 pub mod color;
 pub mod extractors;
@@ -8,6 +9,9 @@ pub mod types;
 pub const EMBEDDING_DIM: usize = 768;
 pub const VALID_MRL_DIMS: [u16; 3] = [768, 512, 256];
 
+pub use analytics::{
+    browse_assets, chinese_hue_label, cluster_similar_files, compute_visual_map, library_insights,
+};
 pub use cjk::{build_fts_query, tokenize_for_fts};
 pub use color::{
     delta_e_lab, extract_dominant_colors_from_bytes, extract_dominant_colors_from_image,
@@ -22,10 +26,13 @@ pub use extractors::{
 };
 pub use searcher::{HybridSearcher, cosine_similarity_f16, truncate_and_renormalize, z_scores};
 pub use store::{
-    FileRecord, FileUpsert, FtsHit, IndexStore, SegmentInput, SegmentMeta, decode_vec_f16,
-    decode_vec_f16_to_f32, encode_vec_f16,
+    FileRecord, FileUpsert, FtsHit, IndexStore, IndexedFileSummary, PrimaryFileVector,
+    SegmentInput, SegmentMeta, decode_vec_f16, decode_vec_f16_to_f32, encode_vec_f16,
 };
 pub use types::{
-    AiConfig, AiSearchHit, AiSearchRequest, AiSearchResponse, DominantColor, FileModality,
-    FolderIndexSummary, IndexStats, MatchSource, ModelMirror, normalize_mrl_dim,
+    AiBrowseRequest, AiBrowseResponse, AiBrowseSort, AiClusterRequest, AiClustersResponse,
+    AiConfig, AiLibraryInsights, AiSearchHit, AiSearchRequest, AiSearchResponse, AiSimilarCluster,
+    AiVisualMapEdge, AiVisualMapPoint, AiVisualMapRequest, AiVisualMapResponse, ColorCloudItem,
+    DominantColor, FailedFileItem, FileModality, FolderIndexSummary, IndexStats, MatchSource,
+    ModalityCount, ModelMirror, SubfolderCount, normalize_mrl_dim,
 };

@@ -16,6 +16,7 @@ type MoveSelectionOptions = {
 
 type UseAppHotkeysOptions = {
   activeTab: StatusTabKey;
+  disabled?: boolean;
   activeRowIndex: number | null;
   selectedPaths: string[];
   selectedIndicesRef: MutableRefObject<number[]>;
@@ -39,6 +40,7 @@ const isEditableTarget = (target: EventTarget | null): boolean => {
 
 export function useAppHotkeys({
   activeTab,
+  disabled = false,
   activeRowIndex,
   selectedPaths,
   selectedIndicesRef,
@@ -49,15 +51,21 @@ export function useAppHotkeys({
   triggerQuickLook,
   onOpenPath,
 }: UseAppHotkeysOptions): void {
-  const keyboardStateRef = useRef<{ activeTab: StatusTabKey; activeRowIndex: number | null }>({
+  const keyboardStateRef = useRef<{
+    activeTab: StatusTabKey;
+    disabled: boolean;
+    activeRowIndex: number | null;
+  }>({
     activeTab,
+    disabled,
     activeRowIndex,
   });
 
   useEffect(() => {
     keyboardStateRef.current.activeTab = activeTab;
+    keyboardStateRef.current.disabled = disabled;
     keyboardStateRef.current.activeRowIndex = activeRowIndex;
-  }, [activeTab, activeRowIndex]);
+  }, [activeTab, disabled, activeRowIndex]);
 
   const handleMetaShortcut = useStableEvent((event: KeyboardEvent, currentTab: StatusTabKey) => {
     const key = event.key.toLowerCase();
@@ -150,7 +158,10 @@ export function useAppHotkeys({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      const { activeTab: currentTab } = keyboardStateRef.current;
+      const { activeTab: currentTab, disabled: isDisabled } = keyboardStateRef.current;
+      if (isDisabled) {
+        return;
+      }
 
       if (event.metaKey && handleMetaShortcut(event, currentTab)) {
         return;
@@ -170,7 +181,7 @@ export function useAppHotkeys({
   }, [handleMetaShortcut, handleFilesNavigation]);
 
   const handleQuickLookKeydown = useStableEvent((payload: QuickLookKeydownPayload) => {
-    if (keyboardStateRef.current.activeTab !== 'files') {
+    if (keyboardStateRef.current.disabled || keyboardStateRef.current.activeTab !== 'files') {
       return;
     }
 
