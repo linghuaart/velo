@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0 — 2026-12-30
+- **Optional Local Multimodal AI Studio (`EmbeddingGemma 2`)**: Opt-in add-on (default OFF, zero impact on fast filename search) powered by local `llama-server` + SQLite FTS5 + persistent macOS Vision OCR. Search messy/UUID-named image libraries by visual description, paste screenshots (`⌘V`) for image-to-image search, filter by Lab dominant color palette, explore Similar Clusters & 2D Semantic Star Map, compare 2–4 images side-by-side, and attach private tags/notes/stars.
+- **Resilient Model Setup**: Supports resumable HTTP Range downloads with auto-retry, plus official manual download links & 1-click local `.gguf` import.
+- **Redesigned Full Disk Access Experience**: Removed permanent red-dot banners from Fast Mode and AI Mode; added just-in-time triggers on protected chat scopes (`WeChat` / `WeCom` / `Feishu`) and Preferences; replaced full-screen blocking modal with a left-docked `360×468` always-on-top floating companion window (native drag + `⌘⇧G` path copy + Finder reveal + conditional ad-hoc upgrade hint + 1-click `relaunch()`). Added opt-in local stable code-signing & DMG scripts (`scripts/setup-local-signing-cert.sh`, `scripts/build-local-dmg.sh`).
+- **Extreme Performance & Codebase Slimming**: Re-architected `velo-ai` with generation-keyed resident caches, pre-L2-normalized flat `f32` matrices, 8-way unrolled dot products, exact $O(G \cdot d)$ centroid cluster similarity, and sRGB LUT (`2,001×` library insights, `102×` filtered browse, `96.5×` similar clusters, `60.2×` 2D map focus, `4.57×` find-similar); code-split heavy overlays & 14 non-default locales (`-48.1%` cold `App.js`, `-38%` cold CSS, `6.8×` query-filter hot paths); trimmed `-2,631` lines of dead code and duplicate CSS with zero test modifications (`1,733` tests passing).
+
+## 1.3.0 — 2026-12-29
+- Rebranded as Velo for macOS Apple Silicon with 4-gram SIMD search engine, APFS `getattrlistbulk` traversal, Quick Search HUD (`⌘⇧M`), default Clean Mode, Git project/worktree grouping, QuickHome pinned favorites & messenger shortcuts, native `NSImage` clipboard copy, and Ed25519-signed auto-updater.
+
 ## 0.1.23 — 2026-03-25
 - Reduce power consumption by expanding the default ignored paths to cover more macOS cache, log, metadata, and runtime directories.
 - Further reduce background work by making the filesystem event watcher honor ignored paths.

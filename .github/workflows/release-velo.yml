@@ -67,10 +67,18 @@ jobs:
           tagName: ${{ steps.meta.outputs.tag }}
           releaseName: Velo ${{ steps.meta.outputs.tag }}
           releaseBody: |
-            Automated release of Velo ${{ steps.meta.outputs.tag }}.
+            ## Velo ${{ steps.meta.outputs.tag }}
 
-            Included assets:
-            - `Velo.app` & branded `.dmg` installer
-            - Signed updater archive (`.app.tar.gz`, `.sig`) and `latest.json`
+            ### Highlights
+            - **Optional Local Multimodal AI Studio (`EmbeddingGemma 2`)**: Default OFF with zero overhead on millisecond filename search. Turn on anytime to run local image/document/PDF/OCR semantic search, `⌘V` screenshot image-to-image search, dominant color palette filtering, Similar Clusters, 2D Semantic Star Map, side-by-side visual compare, and private tags/stars on a regular 16GB Mac.
+            - **Resilient Model Onboarding**: Resumable Range downloads plus manual official download links & local `.gguf` import.
+            - **Redesigned Full Disk Access Guide**: Zero nagging top banners; left-docked `360×468` always-on-top floating helper window alongside System Settings with drag-in, `⌘⇧G` path copy, Finder reveal, and 1-click relaunch.
+            - **Major Performance & Bundle Upgrades**: Up to `2,001×` faster library insights, `102×` faster filtered asset browsing, `96×` faster clustering, `60×` faster 2D map focus, and `-48.1%` smaller cold-start JS bundle.
+
+            ### Included Assets
+            - `Velo.app` & branded `.dmg` installer (Apple Silicon ARM64)
+            - Ed25519-signed updater archive (`.app.tar.gz`, `.sig`) and `latest.json`
+
+            See full release notes in [CHANGELOG.md](https://github.com/linghuaart/velo/blob/main/CHANGELOG.md) or visit [velo.aiac.app](https://velo.aiac.app).
           releaseDraft: false
           prerelease: false
