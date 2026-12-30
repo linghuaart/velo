@@ -7,110 +7,179 @@ use half::f16;
 use parking_lot::RwLock;
 
 use crate::cjk::{build_fts_query, extract_query_terms};
-use crate::color::matches_color_filter;
-use crate::store::{IndexStore, SegmentMeta};
+use crate::color::{hex_to_lab, matches_color_lab, min_delta_e_lab};
+use crate::store::{FtsHit, IndexStore, SegmentMeta};
+#[cfg(test)]
+use crate::types::DominantColor;
 use crate::types::{
-    AiSearchHit, AiSearchRequest, AiSearchResponse, DominantColor, FileModality, MatchSource,
+    AiSearchHit, AiSearchRequest, AiSearchResponse, FileAnnotation, FileModality, MatchSource,
     normalize_mrl_dim,
 };
 
 const DEFAULT_COLOR_TOLERANCE: f32 = 28.0;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 500;
+const MODALITY_COUNT: usize = 7;
+
+/// 8-way unrolled `f32` dot product that auto-vectorizes cleanly to ARM64 NEON `fmla`.
+#[inline(always)]
+pub(crate) fn dot_f32_unrolled(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    let mut s4 = 0.0f32;
+    let mut s5 = 0.0f32;
+    let mut s6 = 0.0f32;
+    let mut s7 = 0.0f32;
+
+    let chunks = n / 8;
+    let main_len = chunks * 8;
+    for (ca, cb) in a[..main_len]
+        .chunks_exact(8)
+        .zip(b[..main_len].chunks_exact(8))
+    {
+        s0 += ca[0] * cb[0];
+        s1 += ca[1] * cb[1];
+        s2 += ca[2] * cb[2];
+        s3 += ca[3] * cb[3];
+        s4 += ca[4] * cb[4];
+        s5 += ca[5] * cb[5];
+        s6 += ca[6] * cb[6];
+        s7 += ca[7] * cb[7];
+    }
+
+    let mut sum = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    for i in main_len..n {
+        sum += a[i] * b[i];
+    }
+    sum
+}
+
+#[inline(always)]
+fn modality_idx(m: FileModality) -> usize {
+    match m {
+        FileModality::Image => 0,
+        FileModality::Document => 1,
+        FileModality::Pdf => 2,
+        FileModality::Audio => 3,
+        FileModality::Video => 4,
+        FileModality::Code => 5,
+        FileModality::WebClip => 6,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RunningStats {
+    count: usize,
+    mean: f64,
+    m2: f64,
+    max: f32,
+}
+
+impl RunningStats {
+    #[inline]
+    fn push(&mut self, value: f32) {
+        if self.count == 0 || value > self.max {
+            self.max = value;
+        }
+        self.count += 1;
+        let delta = value as f64 - self.mean;
+        self.mean += delta / self.count as f64;
+        let delta2 = value as f64 - self.mean;
+        self.m2 += delta * delta2;
+    }
+
+    #[inline]
+    fn finalize(self) -> (f32, f32, f32) {
+        if self.count == 0 {
+            return (0.0, 0.0, 0.0);
+        }
+        if self.count < 2 {
+            return (self.mean as f32, 0.0, self.max);
+        }
+        let std = (self.m2 / self.count as f64).max(0.0).sqrt() as f32;
+        if !std.is_finite() || std <= 1e-6 {
+            (self.mean as f32, 0.0, self.max)
+        } else {
+            (self.mean as f32, std, self.max)
+        }
+    }
+}
 
 struct LoadedVectorIndex {
-    matrix: Vec<f16>,
+    generation: (u64, i64),
+    /// Contiguous pre-L2-normalized `f32` matrix of shape `[metas.len(), stride]`.
+    matrix: Vec<f32>,
+    /// Per-row reciprocal norm of the normalized prefix (`1.0 / ||row[..256]||`).
+    inv_norm_256: Vec<f32>,
+    /// Per-row reciprocal norm of the normalized prefix (`1.0 / ||row[..512]||`).
+    inv_norm_512: Vec<f32>,
+    /// `1.0` when row has non-zero full vector, `0.0` when zero/degenerate.
+    scale_768: Vec<f32>,
     metas: Vec<SegmentMeta>,
+    /// Fast path->row-indices lookup so `similar_to_path` avoids SQLite round-trips.
+    path_to_rows: HashMap<String, Vec<usize>>,
+    annotations: Arc<HashMap<String, FileAnnotation>>,
     stride: usize,
 }
 
-#[derive(Clone)]
-struct FileHitBuilder {
-    path: String,
-    filename: String,
-    modality: FileModality,
-    score: f32,
-    z_score: Option<f32>,
-    cosine: Option<f32>,
-    match_sources: Vec<MatchSource>,
-    excerpt: Option<String>,
-    loc: Option<f64>,
-    loc_end: Option<f64>,
-    dominant_colors: Vec<DominantColor>,
-    modified_ts: i64,
-    size_bytes: u64,
-    width: Option<u32>,
-    height: Option<u32>,
-    best_seg_score: f32,
-    color_bonus: f32,
-    kw_bonus: f32,
-    is_strong: bool,
-    tags: Vec<String>,
-    note: Option<String>,
-    starred: bool,
-}
-
-impl FileHitBuilder {
-    fn add_source(&mut self, src: MatchSource) {
-        if !self.match_sources.contains(&src) {
-            self.match_sources.push(src);
+impl LoadedVectorIndex {
+    #[inline(always)]
+    fn prefix_scale(&self, row_idx: usize, dim: usize) -> f32 {
+        match dim {
+            256 => self.inv_norm_256[row_idx],
+            512 => self.inv_norm_512[row_idx],
+            _ => self.scale_768[row_idx],
         }
     }
 
-    fn finish(mut self) -> (AiSearchHit, bool) {
-        self.score = self.best_seg_score + self.kw_bonus + self.color_bonus;
-        let strong = self.is_strong;
-        (
-            AiSearchHit {
-                path: self.path,
-                filename: self.filename,
-                modality: self.modality,
-                score: self.score,
-                z_score: self.z_score,
-                cosine: self.cosine,
-                match_sources: self.match_sources,
-                excerpt: self.excerpt,
-                loc: self.loc,
-                loc_end: self.loc_end,
-                dominant_colors: self.dominant_colors,
-                modified_ts: self.modified_ts,
-                size_bytes: self.size_bytes,
-                width: self.width,
-                height: self.height,
-                tags: self.tags,
-                note: self.note,
-                starred: self.starred,
-            },
-            strong,
-        )
+    fn average_path_vector(&self, path: &str, dim: usize) -> Option<Vec<f32>> {
+        let rows = self.path_to_rows.get(path)?;
+        if rows.is_empty() {
+            return None;
+        }
+        let actual_dim = dim.min(self.stride);
+        if actual_dim == 0 {
+            return None;
+        }
+        if rows.len() == 1 {
+            let offset = rows[0] * self.stride;
+            return Some(truncate_and_renormalize(
+                &self.matrix[offset..offset + actual_dim],
+                actual_dim,
+            ));
+        }
+        let mut acc = vec![0.0f32; actual_dim];
+        for &row_idx in rows {
+            let offset = row_idx * self.stride;
+            let row = &self.matrix[offset..offset + actual_dim];
+            for (dst, &src) in acc.iter_mut().zip(row.iter()) {
+                *dst += src;
+            }
+        }
+        Some(truncate_and_renormalize(&acc, actual_dim))
     }
 }
 
-/// Computes `(mean, std, max)` for a slice of floats.
-/// Returns `std = 0.0` if fewer than 2 items or standard deviation is near zero.
-fn mean_and_std(values: &[f32]) -> (f32, f32, f32) {
-    if values.is_empty() {
-        return (0.0, 0.0, 0.0);
-    }
-    let n = values.len() as f32;
-    let mean = values.iter().copied().sum::<f32>() / n;
-    let max_val = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if values.len() < 2 {
-        return (mean, 0.0, max_val);
-    }
-    let var = values
-        .iter()
-        .map(|&v| {
-            let d = v - mean;
-            d * d
-        })
-        .sum::<f32>()
-        / n;
-    let std = var.sqrt();
-    if !std.is_finite() || std <= 1e-6 {
-        (mean, 0.0, max_val)
-    } else {
-        (mean, std, max_val)
+struct HitSlot {
+    vec_meta_idx: Option<usize>,
+    kw_hit: Option<FtsHit>,
+    kw_is_ocr: bool,
+    best_seg_score: f32,
+    cosine: Option<f32>,
+    z_score: Option<f32>,
+    color_bonus: f32,
+    kw_bonus: f32,
+    has_color_source: bool,
+    is_strong: bool,
+}
+
+impl HitSlot {
+    #[inline]
+    fn total_score(&self) -> f32 {
+        self.best_seg_score + self.kw_bonus + self.color_bonus
     }
 }
 
@@ -310,7 +379,8 @@ fn average_and_normalize(vecs: &[Vec<f32>], dim: usize) -> Option<Vec<f32>> {
     Some(truncate_and_renormalize(&acc, actual_dim))
 }
 
-/// Hybrid semantic (fp16 cosine + z-score + MRL) + CJK FTS5 BM25 + Lab color + image-to-image searcher.
+/// Hybrid semantic (pre-normalized f32 matrix + unrolled dot + z-score + MRL) + CJK FTS5 BM25
+/// + Lab color + image-to-image searcher.
 pub struct HybridSearcher {
     store: Arc<IndexStore>,
     vectors: RwLock<Option<LoadedVectorIndex>>,
@@ -328,23 +398,102 @@ impl HybridSearcher {
         &self.store
     }
 
-    /// Loads all indexed segment vectors into a contiguous `Vec<f16>` matrix.
-    pub fn load_vectors(&self) -> Result<usize> {
-        let (matrix, metas, stride) = self.store.load_all_segment_vectors()?;
+    fn load_vectors_with_gen(&self, generation: (u64, i64)) -> Result<usize> {
+        let (raw_f16, metas, stride) = self.store.load_all_segment_vectors()?;
+        let annotations = self.store.load_annotations_cached()?;
         let count = metas.len();
+
+        let mut matrix = vec![0.0f32; raw_f16.len()];
+        for (dst, &src) in matrix.iter_mut().zip(raw_f16.iter()) {
+            *dst = src.to_f32();
+        }
+        drop(raw_f16);
+
+        let mut inv_norm_256 = Vec::with_capacity(count);
+        let mut inv_norm_512 = Vec::with_capacity(count);
+        let mut scale_768 = Vec::with_capacity(count);
+        let mut path_to_rows: HashMap<String, Vec<usize>> = HashMap::with_capacity(count);
+
+        for (i, meta) in metas.iter().enumerate() {
+            let offset = i * stride;
+            let row = &mut matrix[offset..offset + stride];
+            let end_256 = 256.min(stride);
+            let end_512 = 512.min(stride);
+
+            let mut sum_256 = 0.0f32;
+            for &x in &row[..end_256] {
+                sum_256 += x * x;
+            }
+            let mut sum_512 = sum_256;
+            for &x in &row[end_256..end_512] {
+                sum_512 += x * x;
+            }
+            let mut sum_768 = sum_512;
+            for &x in &row[end_512..stride] {
+                sum_768 += x * x;
+            }
+
+            let norm_768 = sum_768.sqrt();
+            let inv_768 = if norm_768.is_finite() && norm_768 > 1e-8 {
+                1.0 / norm_768
+            } else {
+                0.0
+            };
+            if inv_768 > 0.0 {
+                for x in row.iter_mut() {
+                    *x *= inv_768;
+                }
+                scale_768.push(1.0);
+                let n256 = sum_256.sqrt() * inv_768;
+                inv_norm_256.push(if n256.is_finite() && n256 > 1e-8 {
+                    1.0 / n256
+                } else {
+                    0.0
+                });
+                let n512 = sum_512.sqrt() * inv_768;
+                inv_norm_512.push(if n512.is_finite() && n512 > 1e-8 {
+                    1.0 / n512
+                } else {
+                    0.0
+                });
+            } else {
+                scale_768.push(0.0);
+                inv_norm_256.push(0.0);
+                inv_norm_512.push(0.0);
+            }
+
+            path_to_rows.entry(meta.path.clone()).or_default().push(i);
+        }
+
         *self.vectors.write() = Some(LoadedVectorIndex {
+            generation,
             matrix,
+            inv_norm_256,
+            inv_norm_512,
+            scale_768,
             metas,
+            path_to_rows,
+            annotations,
             stride,
         });
-        tracing::debug!(vector_count = count, stride, "velo-ai loaded f16 vector matrix");
+        tracing::debug!(
+            vector_count = count,
+            stride,
+            "velo-ai loaded pre-normalized f32 vector matrix"
+        );
         Ok(count)
     }
 
-    /// Releases the in-memory `f16` vector matrix immediately to free RAM.
+    /// Loads all indexed segment vectors into a contiguous pre-normalized `Vec<f32>` matrix.
+    pub fn load_vectors(&self) -> Result<usize> {
+        let generation = self.store.cache_generation();
+        self.load_vectors_with_gen(generation)
+    }
+
+    /// Releases the in-memory vector matrix immediately to free RAM.
     pub fn release_vectors(&self) {
         if self.vectors.write().take().is_some() {
-            tracing::debug!("velo-ai released f16 vector matrix");
+            tracing::debug!("velo-ai released vector matrix");
         }
     }
 
@@ -361,10 +510,14 @@ impl HybridSearcher {
     }
 
     fn ensure_vectors_loaded(&self) -> Result<()> {
-        if self.vectors_loaded() {
-            return Ok(());
+        let current_gen = self.store.cache_generation();
+        {
+            let guard = self.vectors.read();
+            if guard.as_ref().is_some_and(|idx| idx.generation == current_gen) {
+                return Ok(());
+            }
         }
-        let _ = self.load_vectors()?;
+        let _ = self.load_vectors_with_gen(current_gen)?;
         Ok(())
     }
 
@@ -395,13 +548,40 @@ impl HybridSearcher {
             .color_tolerance
             .unwrap_or(DEFAULT_COLOR_TOLERANCE)
             .clamp(1.0, 100.0);
+        let target_lab = color_hex.and_then(hex_to_lab);
+        let invalid_color = color_hex.is_some() && target_lab.is_none();
         let tag_filter = req
             .tag
             .as_deref()
             .map(|t| t.trim().trim_start_matches('#').trim())
             .filter(|t| !t.is_empty());
-        let annotations = self.store.load_annotations_map()?;
+
+        let has_vector_intent = req.similar_to_path.is_some() || query_vec.is_some();
+        if has_vector_intent {
+            self.ensure_vectors_loaded()?;
+        }
+
+        let guard = if has_vector_intent {
+            Some(self.vectors.read())
+        } else {
+            None
+        };
+        let loaded_index = guard.as_ref().and_then(|g| g.as_ref());
+
+        let annotations_owned: Option<Arc<HashMap<String, FileAnnotation>>> =
+            if loaded_index.is_some() {
+                None
+            } else {
+                Some(self.store.load_annotations_cached()?)
+            };
+        let annotations: &HashMap<String, FileAnnotation> = loaded_index
+            .map(|idx| idx.annotations.as_ref())
+            .unwrap_or_else(|| annotations_owned.as_ref().unwrap().as_ref());
+
         let matches_annotation_filters = |path: &str| -> bool {
+            if !req.starred_only && tag_filter.is_none() {
+                return true;
+            }
             let ann = annotations.get(path);
             if req.starred_only && !ann.is_some_and(|a| a.starred) {
                 return false;
@@ -414,36 +594,51 @@ impl HybridSearcher {
             true
         };
 
-        // Determine effective query vector (image-to-image uses stored vector directly).
-        let (effective_vec, vec_source, exclude_path): (Option<Vec<f32>>, MatchSource, Option<&str>) =
-            if let Some(ref sim_path) = req.similar_to_path {
-                let stored = self.store.get_file_vectors(sim_path)?;
-                let avg = average_and_normalize(&stored, active_dim);
-                (avg, MatchSource::VisualSimilar, Some(sim_path.as_str()))
-            } else if let Some(qv) = query_vec {
-                let normed = truncate_and_renormalize(qv, active_dim);
-                let src = if req.query_image_base64.is_some() {
-                    MatchSource::VisualSimilar
-                } else {
-                    MatchSource::Semantic
-                };
-                (Some(normed), src, None)
+        // Determine effective query vector (image-to-image resolves directly from resident matrix).
+        let (effective_vec, vec_source, exclude_path): (
+            Option<Vec<f32>>,
+            MatchSource,
+            Option<&str>,
+        ) = if let Some(ref sim_path) = req.similar_to_path {
+            let avg = loaded_index
+                .and_then(|idx| idx.average_path_vector(sim_path, active_dim))
+                .or_else(|| {
+                    self.store
+                        .get_file_vectors(sim_path)
+                        .ok()
+                        .and_then(|v| average_and_normalize(&v, active_dim))
+                });
+            (avg, MatchSource::VisualSimilar, Some(sim_path.as_str()))
+        } else if let Some(qv) = query_vec {
+            let normed = truncate_and_renormalize(qv, active_dim);
+            let src = if req.query_image_base64.is_some() {
+                MatchSource::VisualSimilar
             } else {
-                (None, MatchSource::Semantic, None)
+                MatchSource::Semantic
             };
+            (Some(normed), src, None)
+        } else {
+            (None, MatchSource::Semantic, None)
+        };
 
         let mut used_semantic = false;
         let mut used_keyword = false;
-        let mut by_file: HashMap<i64, FileHitBuilder> = HashMap::new();
+        let mut by_file: HashMap<i64, HitSlot> = HashMap::new();
         let total_vectors: usize;
 
-        // 1. Vector similarity pass
-        if let Some(ref qv) = effective_vec {
-            self.ensure_vectors_loaded()?;
-            let guard = self.vectors.read();
-            if let Some(ref index) = *guard {
-                total_vectors = index.metas.len();
-                let mut candidates: Vec<(usize, f32)> = Vec::new();
+        // 1. Vector similarity pass (flat pre-normalized f32 matrix + 8-way unrolled dot)
+        if let (Some(qv), Some(index)) = (effective_vec.as_deref(), loaded_index) {
+            total_vectors = index.metas.len();
+            let q_dim = qv.len().min(index.stride);
+            let q_slice = &qv[..q_dim];
+
+            let mut candidates: Vec<(usize, f32)> = Vec::new();
+            let mut global_stats = RunningStats::default();
+            let mut mod_stats_acc = [RunningStats::default(); MODALITY_COUNT];
+            let mut seg_count_by_file: HashMap<i64, usize> = HashMap::new();
+
+            if !invalid_color {
+                candidates.reserve(index.metas.len().min(1024));
                 for (i, meta) in index.metas.iter().enumerate() {
                     if exclude_path == Some(meta.path.as_str()) {
                         continue;
@@ -458,145 +653,137 @@ impl HybridSearcher {
                     {
                         continue;
                     }
-                    if let Some(hex) = color_hex
-                        && matches_color_filter(&meta.dominant_colors, hex, color_tol).is_none()
+                    if let Some(lab) = target_lab
+                        && !matches_color_lab(&meta.dominant_colors, lab, color_tol)
                     {
                         continue;
                     }
                     let offset = i * index.stride;
-                    let row = &index.matrix[offset..offset + index.stride];
-                    let cos = cosine_similarity_f16(qv, row);
+                    let row = &index.matrix[offset..offset + q_dim];
+                    let scale = index.prefix_scale(i, active_dim);
+                    let cos = if scale == 0.0 {
+                        0.0
+                    } else {
+                        (dot_f32_unrolled(q_slice, row) * scale).clamp(-1.0, 1.0)
+                    };
+                    global_stats.push(cos);
+                    mod_stats_acc[modality_idx(meta.modality)].push(cos);
+                    *seg_count_by_file.entry(meta.file_id).or_insert(0) += 1;
                     candidates.push((i, cos));
                 }
+            }
 
-                if !candidates.is_empty() {
-                    used_semantic = true;
-                    let cosines: Vec<f32> = candidates.iter().map(|&(_, c)| c).collect();
-                    let (global_mean, global_std, global_max) = mean_and_std(&cosines);
-                    let is_visual_similar = vec_source == MatchSource::VisualSimilar;
-                    let candidate_count = candidates.len();
+            if !candidates.is_empty() {
+                used_semantic = true;
+                let (global_mean, global_std, global_max) = global_stats.finalize();
+                let is_visual_similar = vec_source == MatchSource::VisualSimilar;
+                let candidate_count = candidates.len();
 
-                    // Per-modality baselines (only for modalities with >= 6 scored segments)
-                    // plus per-file segment counts for max-of-K extreme-value bias correction.
-                    let mut mod_values: HashMap<FileModality, Vec<f32>> = HashMap::new();
-                    let mut seg_count_by_file: HashMap<i64, usize> = HashMap::new();
-                    for &(idx, cos) in &candidates {
-                        let meta = &index.metas[idx];
-                        mod_values.entry(meta.modality).or_default().push(cos);
-                        *seg_count_by_file.entry(meta.file_id).or_insert(0) += 1;
+                let mut mod_stats: [Option<(f32, f32, f32, usize)>; MODALITY_COUNT] =
+                    [None; MODALITY_COUNT];
+                for (m_i, acc) in mod_stats_acc.iter().enumerate() {
+                    if acc.count >= 6 {
+                        let (mean_m, std_m, max_m) = acc.finalize();
+                        mod_stats[m_i] = Some((mean_m, std_m, max_m, acc.count));
                     }
-                    let mod_stats: HashMap<FileModality, (f32, f32, f32, usize)> = mod_values
-                        .into_iter()
-                        .filter(|(_, vals)| vals.len() >= 6)
-                        .map(|(m, vals)| {
-                            let count_m = vals.len();
-                            let (mean_m, std_m, max_m) = mean_and_std(&vals);
-                            (m, (mean_m, std_m, max_m, count_m))
-                        })
-                        .collect();
+                }
 
-                    for &(idx, cos) in &candidates {
-                        let meta = &index.metas[idx];
-                        let z_global = z_score_value(cos, global_mean, global_std);
-                        let (z_eff, eff_mean, eff_std, eff_max, eff_count) = if !is_visual_similar {
-                            if let Some(&(mean_m, std_m, max_m, count_m)) =
-                                mod_stats.get(&meta.modality)
-                            {
-                                let z_mod = z_score_value(cos, mean_m, std_m);
-                                (z_mod, mean_m, std_m, max_m, count_m)
-                            } else {
-                                (z_global, global_mean, global_std, global_max, candidate_count)
-                            }
+                for &(idx, cos) in &candidates {
+                    let meta = &index.metas[idx];
+                    let (z_eff, eff_mean, eff_std, eff_max, eff_count) = if !is_visual_similar {
+                        if let Some((mean_m, std_m, max_m, count_m)) =
+                            mod_stats[modality_idx(meta.modality)]
+                        {
+                            (
+                                z_score_value(cos, mean_m, std_m),
+                                mean_m,
+                                std_m,
+                                max_m,
+                                count_m,
+                            )
                         } else {
-                            (z_global, global_mean, global_std, global_max, candidate_count)
-                        };
+                            (
+                                z_score_value(cos, global_mean, global_std),
+                                global_mean,
+                                global_std,
+                                global_max,
+                                candidate_count,
+                            )
+                        }
+                    } else {
+                        (
+                            z_score_value(cos, global_mean, global_std),
+                            global_mean,
+                            global_std,
+                            global_max,
+                            candidate_count,
+                        )
+                    };
 
-                        // Mild extreme-value penalty for multi-segment files (e.g. 11-segment video)
-                        // so noisy frames do not beat single-segment photos solely by max-of-K.
-                        let seg_k = seg_count_by_file.get(&meta.file_id).copied().unwrap_or(1);
-                        let max_k_penalty = if seg_k > 1 {
-                            0.16 * (seg_k as f32).ln()
-                        } else {
-                            0.0
-                        };
-                        let z_adj = z_eff - max_k_penalty;
-                        let Some(seg_strong) = classify_vector_relevance(
-                            cos,
-                            z_adj,
-                            eff_mean,
-                            eff_std,
-                            eff_max,
-                            eff_count,
-                            is_visual_similar,
-                        ) else {
-                            continue;
-                        };
-                        // Blend bias-corrected cosine and z-score so single-item and large anisotropic sets both rank sensibly.
-                        let cos_adj = cos - max_k_penalty * eff_std;
-                        let seg_score = 0.55 * cos_adj + 0.45 * (z_adj / 3.0).clamp(-1.0, 1.5);
-                        let color_bonus = color_hex
-                            .and_then(|hex| matches_color_filter(&meta.dominant_colors, hex, color_tol))
-                            .map(|de| 0.25 * (1.0 - (de / color_tol)).clamp(0.0, 1.0))
-                            .unwrap_or(0.0);
-                        let ann = annotations.get(&meta.path);
+                    // Mild extreme-value penalty for multi-segment files (e.g. 11-segment video)
+                    // so noisy frames do not beat single-segment photos solely by max-of-K.
+                    let seg_k = seg_count_by_file.get(&meta.file_id).copied().unwrap_or(1);
+                    let max_k_penalty = if seg_k > 1 {
+                        0.16 * (seg_k as f32).ln()
+                    } else {
+                        0.0
+                    };
+                    let z_adj = z_eff - max_k_penalty;
+                    let Some(seg_strong) = classify_vector_relevance(
+                        cos,
+                        z_adj,
+                        eff_mean,
+                        eff_std,
+                        eff_max,
+                        eff_count,
+                        is_visual_similar,
+                    ) else {
+                        continue;
+                    };
+                    let cos_adj = cos - max_k_penalty * eff_std;
+                    let seg_score = 0.55 * cos_adj + 0.45 * (z_adj / 3.0).clamp(-1.0, 1.5);
 
-                        match by_file.get_mut(&meta.file_id) {
-                            Some(existing) => {
-                                existing.add_source(vec_source);
-                                if color_hex.is_some() {
-                                    existing.add_source(MatchSource::Color);
-                                }
-                                existing.is_strong |= seg_strong;
-                                if seg_score > existing.best_seg_score {
-                                    existing.best_seg_score = seg_score;
-                                    existing.cosine = Some(cos);
-                                    existing.z_score = Some(z_adj);
-                                    existing.loc = meta.loc;
-                                    existing.loc_end = meta.loc_end;
-                                    existing.excerpt = meta.excerpt.clone();
-                                }
+                    match by_file.get_mut(&meta.file_id) {
+                        Some(existing) => {
+                            existing.has_color_source |= color_hex.is_some();
+                            existing.is_strong |= seg_strong;
+                            if seg_score > existing.best_seg_score {
+                                existing.vec_meta_idx = Some(idx);
+                                existing.best_seg_score = seg_score;
+                                existing.cosine = Some(cos);
+                                existing.z_score = Some(z_adj);
                             }
-                            None => {
-                                let mut sources = vec![vec_source];
-                                if color_hex.is_some() {
-                                    sources.push(MatchSource::Color);
-                                }
-                                by_file.insert(
-                                    meta.file_id,
-                                    FileHitBuilder {
-                                        path: meta.path.clone(),
-                                        filename: meta.filename.clone(),
-                                        modality: meta.modality,
-                                        score: 0.0,
-                                        z_score: Some(z_adj),
-                                        cosine: Some(cos),
-                                        match_sources: sources,
-                                        excerpt: meta.excerpt.clone(),
-                                        loc: meta.loc,
-                                        loc_end: meta.loc_end,
-                                        dominant_colors: meta.dominant_colors.clone(),
-                                        modified_ts: meta.modified_ts,
-                                        size_bytes: meta.size_bytes,
-                                        width: meta.width,
-                                        height: meta.height,
-                                        best_seg_score: seg_score,
-                                        color_bonus,
-                                        kw_bonus: 0.0,
-                                        is_strong: seg_strong,
-                                        tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
-                                        note: ann.and_then(|a| a.note.clone()),
-                                        starred: ann.is_some_and(|a| a.starred),
-                                    },
-                                );
-                            }
+                        }
+                        None => {
+                            let color_bonus = target_lab
+                                .and_then(|lab| {
+                                    min_delta_e_lab(&meta.dominant_colors, lab, color_tol)
+                                })
+                                .map(|de| 0.25 * (1.0 - (de / color_tol)).clamp(0.0, 1.0))
+                                .unwrap_or(0.0);
+                            by_file.insert(
+                                meta.file_id,
+                                HitSlot {
+                                    vec_meta_idx: Some(idx),
+                                    kw_hit: None,
+                                    kw_is_ocr: false,
+                                    best_seg_score: seg_score,
+                                    cosine: Some(cos),
+                                    z_score: Some(z_adj),
+                                    color_bonus,
+                                    kw_bonus: 0.0,
+                                    has_color_source: color_hex.is_some(),
+                                    is_strong: seg_strong,
+                                },
+                            );
                         }
                     }
                 }
-            } else {
-                total_vectors = 0;
             }
         } else {
-            total_vectors = self.vector_count();
+            total_vectors = loaded_index
+                .map(|idx| idx.metas.len())
+                .unwrap_or_else(|| self.vector_count());
         }
 
         // 2. CJK-aware FTS5 BM25 keyword pass
@@ -608,6 +795,7 @@ impl HybridSearcher {
         };
         if !trimmed_q.is_empty()
             && req.similar_to_path.is_none()
+            && !invalid_color
             && let Some(fts_query) = build_fts_query(trimmed_q)
         {
             let kw_hits = self.store.fts_search(&fts_query, limit * 6)?;
@@ -631,8 +819,8 @@ impl HybridSearcher {
                 {
                     continue;
                 }
-                let color_de = color_hex
-                    .and_then(|hex| matches_color_filter(&kh.dominant_colors, hex, color_tol));
+                let color_de = target_lab
+                    .and_then(|lab| min_delta_e_lab(&kh.dominant_colors, lab, color_tol));
                 if color_hex.is_some() && color_de.is_none() {
                     continue;
                 }
@@ -646,58 +834,33 @@ impl HybridSearcher {
                 let color_bonus = color_de
                     .map(|de| 0.25 * (1.0 - (de / color_tol)).clamp(0.0, 1.0))
                     .unwrap_or(0.0);
-                let ann = annotations.get(&kh.path);
 
                 match by_file.get_mut(&kh.file_id) {
                     Some(existing) => {
-                        existing.add_source(MatchSource::Keyword);
-                        if is_ocr_hit {
-                            existing.add_source(MatchSource::Ocr);
-                        }
-                        if color_hex.is_some() {
-                            existing.add_source(MatchSource::Color);
-                        }
+                        existing.kw_is_ocr |= is_ocr_hit;
+                        existing.has_color_source |= color_hex.is_some();
                         existing.is_strong = true;
                         if kw_boost > existing.kw_bonus {
                             existing.kw_bonus = kw_boost;
                         }
-                        if existing.excerpt.is_none() {
-                            existing.excerpt = kh.excerpt.clone().or_else(|| kh.ocr_text.clone());
+                        if existing.kw_hit.is_none() {
+                            existing.kw_hit = Some(kh);
                         }
                     }
                     None => {
-                        let mut sources = vec![MatchSource::Keyword];
-                        if is_ocr_hit {
-                            sources.push(MatchSource::Ocr);
-                        }
-                        if color_hex.is_some() {
-                            sources.push(MatchSource::Color);
-                        }
                         by_file.insert(
                             kh.file_id,
-                            FileHitBuilder {
-                                path: kh.path,
-                                filename: kh.filename,
-                                modality: kh.modality,
-                                score: 0.0,
-                                z_score: None,
-                                cosine: None,
-                                match_sources: sources,
-                                excerpt: kh.excerpt.or(kh.ocr_text),
-                                loc: kh.loc,
-                                loc_end: kh.loc_end,
-                                dominant_colors: kh.dominant_colors,
-                                modified_ts: kh.modified_ts,
-                                size_bytes: kh.size_bytes,
-                                width: kh.width,
-                                height: kh.height,
+                            HitSlot {
+                                vec_meta_idx: None,
+                                kw_hit: Some(kh),
+                                kw_is_ocr: is_ocr_hit,
                                 best_seg_score: 0.0,
+                                cosine: None,
+                                z_score: None,
                                 color_bonus,
                                 kw_bonus: kw_boost,
+                                has_color_source: color_hex.is_some(),
                                 is_strong: true,
-                                tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
-                                note: ann.and_then(|a| a.note.clone()),
-                                starred: ann.is_some_and(|a| a.starred),
                             },
                         );
                     }
@@ -706,20 +869,29 @@ impl HybridSearcher {
         }
 
         // 3. Pure color-only / tag-only / starred-only browsing pass
+        let mut ranked_entries: Vec<(i64, f32, bool)> = Vec::new();
+        let mut browse_hits: Vec<AiSearchHit> = Vec::new();
+
         if !used_semantic
             && !used_keyword
             && trimmed_q.is_empty()
             && effective_vec.is_none()
+            && !invalid_color
             && (color_hex.is_some() || tag_filter.is_some() || req.starred_only)
         {
             for f in self.store.list_indexed_files()? {
-                if !matches_filters(&f.path, f.modality, req.code_only, &req.modalities, &req.folders)
-                    || !matches_annotation_filters(&f.path)
+                if !matches_filters(
+                    &f.path,
+                    f.modality,
+                    req.code_only,
+                    &req.modalities,
+                    &req.folders,
+                ) || !matches_annotation_filters(&f.path)
                 {
                     continue;
                 }
-                let color_de = color_hex
-                    .and_then(|hex| matches_color_filter(&f.dominant_colors, hex, color_tol));
+                let color_de = target_lab
+                    .and_then(|lab| min_delta_e_lab(&f.dominant_colors, lab, color_tol));
                 if color_hex.is_some() && color_de.is_none() {
                     continue;
                 }
@@ -732,47 +904,139 @@ impl HybridSearcher {
                 } else {
                     Vec::new()
                 };
-                by_file.insert(
-                    f.id,
-                    FileHitBuilder {
-                        path: f.path,
-                        filename: f.filename,
-                        modality: f.modality,
-                        score: 0.0,
-                        z_score: None,
-                        cosine: None,
-                        match_sources: sources,
-                        excerpt: None,
-                        loc: None,
-                        loc_end: None,
-                        dominant_colors: f.dominant_colors,
-                        modified_ts: f.mtime,
-                        size_bytes: f.size,
-                        width: f.width,
-                        height: f.height,
-                        best_seg_score: sim,
-                        color_bonus: 0.0,
-                        kw_bonus: 0.0,
-                        is_strong: true,
-                        tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
-                        note: ann.and_then(|a| a.note.clone()),
-                        starred: ann.is_some_and(|a| a.starred),
-                    },
-                );
+                browse_hits.push(AiSearchHit {
+                    path: f.path,
+                    filename: f.filename,
+                    modality: f.modality,
+                    score: sim,
+                    z_score: None,
+                    cosine: None,
+                    match_sources: sources,
+                    excerpt: None,
+                    loc: None,
+                    loc_end: None,
+                    dominant_colors: f.dominant_colors,
+                    modified_ts: f.mtime,
+                    size_bytes: f.size,
+                    width: f.width,
+                    height: f.height,
+                    tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                    note: ann.and_then(|a| a.note.clone()),
+                    starred: ann.is_some_and(|a| a.starred),
+                });
             }
+            if browse_hits.len() > limit {
+                browse_hits.select_nth_unstable_by(limit, |a, b| b.score.total_cmp(&a.score));
+                browse_hits.truncate(limit);
+            }
+            browse_hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+            let strong_count = browse_hits.len();
+            let search_ms = start.elapsed().as_millis() as u64;
+            return Ok(AiSearchResponse {
+                hits: browse_hits,
+                strong_count,
+                matched_terms,
+                elapsed_ms: search_ms,
+                embed_ms: 0,
+                search_ms,
+                used_semantic,
+                used_keyword,
+                total_vectors,
+            });
         }
 
-        let mut ranked: Vec<(AiSearchHit, bool)> =
-            by_file.into_values().map(FileHitBuilder::finish).collect();
-        // Always rank strong matches ahead of weak tail matches, then by score descending.
-        ranked.sort_by(|(a, a_strong), (b, b_strong)| {
-            b_strong
-                .cmp(a_strong)
-                .then_with(|| b.score.total_cmp(&a.score))
-        });
-        ranked.truncate(limit);
-        let strong_count = ranked.iter().filter(|(_, s)| *s).count();
-        let hits: Vec<AiSearchHit> = ranked.into_iter().map(|(h, _)| h).collect();
+        // Partial top-K selection BEFORE materializing/cloning hit strings & palettes!
+        ranked_entries.reserve(by_file.len());
+        for (&file_id, slot) in &by_file {
+            ranked_entries.push((file_id, slot.total_score(), slot.is_strong));
+        }
+
+        let cmp_entry = |a: &(i64, f32, bool), b: &(i64, f32, bool)| {
+            b.2.cmp(&a.2).then_with(|| b.1.total_cmp(&a.1))
+        };
+        if ranked_entries.len() > limit {
+            ranked_entries.select_nth_unstable_by(limit, cmp_entry);
+            ranked_entries.truncate(limit);
+        }
+        ranked_entries.sort_by(cmp_entry);
+
+        let strong_count = ranked_entries.iter().filter(|e| e.2).count();
+        let mut hits = Vec::with_capacity(ranked_entries.len());
+
+        for (file_id, score, _) in ranked_entries {
+            let Some(slot) = by_file.remove(&file_id) else {
+                continue;
+            };
+            let mut sources = Vec::with_capacity(4);
+            if let (Some(meta_idx), Some(index)) = (slot.vec_meta_idx, loaded_index) {
+                let meta = &index.metas[meta_idx];
+                sources.push(vec_source);
+                if let Some(ref kh) = slot.kw_hit {
+                    sources.push(MatchSource::Keyword);
+                    if slot.kw_is_ocr {
+                        sources.push(MatchSource::Ocr);
+                    }
+                    let _ = kh;
+                }
+                if slot.has_color_source {
+                    sources.push(MatchSource::Color);
+                }
+                let excerpt = meta.excerpt.clone().or_else(|| {
+                    slot.kw_hit
+                        .and_then(|kh| kh.excerpt.or(kh.ocr_text))
+                });
+                let ann = annotations.get(&meta.path);
+                hits.push(AiSearchHit {
+                    path: meta.path.clone(),
+                    filename: meta.filename.clone(),
+                    modality: meta.modality,
+                    score,
+                    z_score: slot.z_score,
+                    cosine: slot.cosine,
+                    match_sources: sources,
+                    excerpt,
+                    loc: meta.loc,
+                    loc_end: meta.loc_end,
+                    dominant_colors: meta.dominant_colors.clone(),
+                    modified_ts: meta.modified_ts,
+                    size_bytes: meta.size_bytes,
+                    width: meta.width,
+                    height: meta.height,
+                    tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                    note: ann.and_then(|a| a.note.clone()),
+                    starred: ann.is_some_and(|a| a.starred),
+                });
+            } else if let Some(kh) = slot.kw_hit {
+                sources.push(MatchSource::Keyword);
+                if slot.kw_is_ocr {
+                    sources.push(MatchSource::Ocr);
+                }
+                if slot.has_color_source {
+                    sources.push(MatchSource::Color);
+                }
+                let ann = annotations.get(&kh.path);
+                hits.push(AiSearchHit {
+                    path: kh.path,
+                    filename: kh.filename,
+                    modality: kh.modality,
+                    score,
+                    z_score: slot.z_score,
+                    cosine: slot.cosine,
+                    match_sources: sources,
+                    excerpt: kh.excerpt.or(kh.ocr_text),
+                    loc: kh.loc,
+                    loc_end: kh.loc_end,
+                    dominant_colors: kh.dominant_colors,
+                    modified_ts: kh.modified_ts,
+                    size_bytes: kh.size_bytes,
+                    width: kh.width,
+                    height: kh.height,
+                    tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                    note: ann.and_then(|a| a.note.clone()),
+                    starred: ann.is_some_and(|a| a.starred),
+                });
+            }
+        }
 
         let search_ms = start.elapsed().as_millis() as u64;
         Ok(AiSearchResponse {
