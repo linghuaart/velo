@@ -950,4 +950,168 @@ describe('useAiModule visual studio IPC wiring & lazy default-OFF guard', () => 
     ]);
     expect(result.current.visualMapResponse?.points[0].tags).toEqual(['掐丝珐琅', '爆款']);
   });
+
+  it('collapses overview into a single compact row in search mode, expands folders on toggle, and renders modality counts in top bar', () => {
+    const handlers = createBaseHandlers();
+    render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={sampleSearchResponse}
+        browseResponse={sampleBrowseResponse}
+        insights={{
+          ...sampleInsights,
+          top_tags: [{ tag: '掐丝珐琅', count: 5 }],
+          starred_count: 2,
+        }}
+        isSearching={false}
+        initialQuery="发簪"
+        {...handlers}
+      />,
+    );
+
+    const overview = screen.getByLabelText('AI 图库概览');
+    expect(overview).toHaveClass('velo-ai-overview--compact');
+    expect(screen.queryByRole('group', { name: '目录与标签快速筛选' })).not.toBeInTheDocument();
+
+    // Expand folders & tags strip
+    fireEvent.click(screen.getByRole('button', { name: '目录与标签 ▾' }));
+    expect(overview).not.toHaveClass('velo-ai-overview--compact');
+    expect(screen.getByRole('group', { name: '目录与标签快速筛选' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '收起筛选 ▴' })).toBeInTheDocument();
+
+    // Modality counts integrated into single top modality pill bar
+    const modalityGroup = screen.getByRole('group', { name: '文件模态筛选' });
+    expect(modalityGroup).toHaveTextContent('全部');
+    expect(modalityGroup).toHaveTextContent('46');
+    expect(modalityGroup).toHaveTextContent('图片');
+    expect(modalityGroup).toHaveTextContent('38');
+    expect(modalityGroup).toHaveTextContent('PDF');
+    expect(modalityGroup).toHaveTextContent('8');
+
+    // Only ONE color bar exists (live color cloud), no duplicate static presets
+    expect(screen.getByRole('group', { name: '图库高频主色云' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '主色色卡筛选' })).not.toBeInTheDocument();
+
+    // Honest match tier badges rendered in search mode
+    expect(screen.getByText('高度匹配')).toBeInTheDocument();
+    expect(screen.getByText('强相关')).toBeInTheDocument();
+  });
+
+  it('supports 1-click gallery card star toggle, Inspector 看同目录 folder filter, and Compare Modal star toggle', async () => {
+    const handlers = createBaseHandlers();
+    const onSaveAnnotation = vi.fn().mockResolvedValue(true);
+
+    render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={null}
+        browseResponse={sampleBrowseResponse}
+        insights={sampleInsights}
+        isSearching={false}
+        onSaveAnnotation={onSaveAnnotation}
+        {...handlers}
+      />,
+    );
+
+    // 1. 1-click star toggle directly on gallery card without opening Inspector
+    fireEvent.click(screen.getByLabelText(`收藏 ${sampleHits[0].filename}`));
+    await waitFor(() => {
+      expect(onSaveAnnotation).toHaveBeenCalledWith(sampleHits[0].path, {
+        tags: [],
+        note: null,
+        starred: true,
+      });
+    });
+    expect(screen.queryByTestId('ai-inspector-pane')).not.toBeInTheDocument();
+
+    // 2. Open Inspector & click 看同目录 -> filters browse to parent folder
+    fireEvent.click(screen.getAllByTestId('ai-gallery-card')[0]);
+    expect(screen.getByTestId('ai-inspector-pane')).toBeInTheDocument();
+    handlers.onBrowseAssets.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '看同目录' }));
+    await waitFor(() => {
+      expect(handlers.onBrowseAssets).toHaveBeenCalledWith(
+        expect.objectContaining({ folders: ['/Users/demo/Enamel'] }),
+      );
+    });
+
+    // 3. Multi-select both items, open Compare Modal, and star second item directly inside modal
+    fireEvent.click(screen.getByLabelText(`多选 ${sampleHits[0].filename}`));
+    fireEvent.click(screen.getByLabelText(`多选 ${sampleHits[1].filename}`));
+    fireEvent.click(screen.getByRole('button', { name: /并排对比/ }));
+    const modal = screen.getByTestId('ai-compare-modal');
+    expect(modal).toBeInTheDocument();
+
+    const modalStarBtn = modal.querySelector(
+      `button[aria-label="收藏 ${sampleHits[1].filename}"]`,
+    ) as HTMLButtonElement;
+    expect(modalStarBtn).toBeTruthy();
+    fireEvent.click(modalStarBtn);
+    await waitFor(() => {
+      expect(onSaveAnnotation).toHaveBeenCalledWith(sampleHits[1].path, {
+        tags: [],
+        note: null,
+        starred: true,
+      });
+    });
+  });
+
+  it('closes image-to-image dropzone cleanly via × button', () => {
+    const handlers = createBaseHandlers();
+    render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={null}
+        browseResponse={sampleBrowseResponse}
+        insights={sampleInsights}
+        isSearching={false}
+        {...handlers}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '以图搜图' }));
+    expect(screen.getByTestId('ai-image-dropzone')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '收起以图搜图' }));
+    expect(screen.queryByTestId('ai-image-dropzone')).not.toBeInTheDocument();
+  });
+
+  it('opens Compare Modal directly from a cluster card and shows focused neighbor strip on 2D map', () => {
+    const handlers = createBaseHandlers();
+    const { container } = render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={null}
+        browseResponse={sampleBrowseResponse}
+        insights={sampleInsights}
+        clustersResponse={sampleClusters}
+        visualMapResponse={sampleMap}
+        isSearching={false}
+        {...handlers}
+      />,
+    );
+
+    // 1. Clusters view -> click "并排对比" -> opens Compare Modal with cluster members
+    fireEvent.click(screen.getByRole('tab', { name: '相似款聚类' }));
+    const compareBtn = screen.getByRole('button', { name: '并排对比' });
+    fireEvent.click(compareBtn);
+    const modal = screen.getByTestId('ai-compare-modal');
+    expect(modal).toBeInTheDocument();
+    expect(modal).toHaveTextContent('hairpin-blue.webp');
+    expect(modal).toHaveTextContent('hairpin-blue-2.webp');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('ai-compare-modal')).not.toBeInTheDocument();
+
+    // 2. 2D Map view -> shows floating hint before focus, and neighbor strip after focusing a node
+    fireEvent.click(screen.getByRole('tab', { name: '语义星图 (2D)' }));
+    expect(container.querySelector('.velo-ai-map-legend')).toBeInTheDocument();
+    const node = container.querySelector('.velo-ai-map-node') as SVGGElement;
+    expect(node).toBeTruthy();
+    fireEvent.click(node);
+    expect(container.querySelector('.velo-ai-map-neighbors')).toBeInTheDocument();
+  });
 });

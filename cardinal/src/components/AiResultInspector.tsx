@@ -9,7 +9,7 @@ import {
 import { AI_MODALITY_COLORS } from '../types/aiVisual';
 import { useAiSingleThumbnail } from '../hooks/useAiThumbnails';
 import { formatBytes } from '../utils/veloQueryFilters';
-import { renderHighlightedText } from '../utils/aiHighlight';
+import { renderHighlightedText, sanitizeDisplayExcerpt } from '../utils/aiHighlight';
 
 export type AiResultInspectorProps = {
   hit: AiSearchHit | null;
@@ -18,6 +18,7 @@ export type AiResultInspectorProps = {
   onClose: () => void;
   onSelectColor: (hex: string) => void;
   onSelectTag?: (tag: string) => void;
+  onFilterFolder?: (folderPath: string) => void;
   onSaveAnnotation?: (
     path: string,
     payload: { tags: string[]; note: string | null; starred: boolean },
@@ -110,6 +111,35 @@ function getFileExtension(filename: string): string {
   return filename.slice(dot + 1, dot + 6).toUpperCase();
 }
 
+function parentDirOf(path: string): string | null {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = normalized.lastIndexOf('/');
+  if (idx <= 0) return null;
+  return normalized.slice(0, idx);
+}
+
+function computeMatchTierLabel(hit: AiSearchHit): { label: string; className: string } | null {
+  if (hit.z_score != null && Number.isFinite(hit.z_score)) {
+    if (hit.z_score >= 2.0) {
+      return {
+        label: '高度匹配',
+        className: 'velo-ai-tier-badge velo-ai-tier-badge--high',
+      };
+    }
+    if (hit.z_score >= 1.35) {
+      return {
+        label: '强相关',
+        className: 'velo-ai-tier-badge velo-ai-tier-badge--strong',
+      };
+    }
+    return {
+      label: '语义参考',
+      className: 'velo-ai-tier-badge',
+    };
+  }
+  return null;
+}
+
 export function AiResultInspector({
   hit,
   selectedColorHex = null,
@@ -117,6 +147,7 @@ export function AiResultInspector({
   onClose,
   onSelectColor,
   onSelectTag,
+  onFilterFolder,
   onSaveAnnotation,
   onFindSimilar,
   onCopyImage,
@@ -329,6 +360,8 @@ export function AiResultInspector({
 
   const confidence = useMemo(() => (hit ? computeConfidence(hit) : null), [hit]);
   const locationLabel = useMemo(() => (hit ? formatLocationLabel(hit) : null), [hit]);
+  const matchTier = useMemo(() => (hit ? computeMatchTierLabel(hit) : null), [hit]);
+  const parentDir = useMemo(() => (hit ? parentDirOf(hit.path) : null), [hit]);
 
   const handleCopyText = useCallback(async (text: string, target: 'excerpt' | 'path') => {
     try {
@@ -399,8 +432,14 @@ export function AiResultInspector({
         {/* High-res Thumbnail Preview */}
         <div
           className="velo-ai-inspector__preview"
+          style={onQuickLook ? { cursor: 'zoom-in' } : undefined}
+          onClick={() => {
+            if (onQuickLook) {
+              void onQuickLook(hit);
+            }
+          }}
           onDoubleClick={() => void onOpenHit(hit)}
-          title="双击打开文件"
+          title={onQuickLook ? '单击快速预览 · 双击打开文件' : '双击打开文件'}
         >
           {thumbUrl ? (
             <img
@@ -442,6 +481,11 @@ export function AiResultInspector({
           <div className="velo-ai-inspector__card-head">
             <span className="velo-ai-inspector__card-title">匹配依据</span>
             <div className="velo-ai-inspector__score-badges">
+              {matchTier && (
+                <span className={matchTier.className}>
+                  {matchTier.label}
+                </span>
+              )}
               {confidence != null && (
                 <span className="velo-ai-badge velo-ai-badge--accent">
                   相关度 {confidence}%
@@ -655,37 +699,53 @@ export function AiResultInspector({
         )}
 
         {/* Copyable OCR / Document Excerpt Box */}
-        {hit.excerpt && hit.excerpt.trim().length > 0 && (
-          <section className="velo-ai-inspector__card" aria-label="文本与 OCR 摘录">
-            <div className="velo-ai-inspector__card-head">
-              <span className="velo-ai-inspector__card-title">
-                {hit.match_sources.includes('ocr') ? 'OCR 文字摘录' : '内容摘录'}
-              </span>
-              <button
-                type="button"
-                className="velo-ai-pill velo-ai-overview__compact-btn"
-                onClick={() => void handleCopyText(hit.excerpt ?? '', 'excerpt')}
-              >
-                {copiedExcerpt ? '已复制' : '复制文字'}
-              </button>
-            </div>
-            <p className="velo-ai-inspector__excerpt">
-              {renderHighlightedText(hit.excerpt, highlightTerms)}
-            </p>
-          </section>
-        )}
+        {(() => {
+          const cleanExcerpt = sanitizeDisplayExcerpt(hit.excerpt);
+          if (!cleanExcerpt) return null;
+          return (
+            <section className="velo-ai-inspector__card" aria-label="文本与 OCR 摘录">
+              <div className="velo-ai-inspector__card-head">
+                <span className="velo-ai-inspector__card-title">
+                  {hit.match_sources.includes('ocr') ? 'OCR 文字摘录' : '内容摘录'}
+                </span>
+                <button
+                  type="button"
+                  className="velo-ai-pill velo-ai-overview__compact-btn"
+                  onClick={() => void handleCopyText(cleanExcerpt, 'excerpt')}
+                >
+                  {copiedExcerpt ? '已复制' : '复制文字'}
+                </button>
+              </div>
+              <p className="velo-ai-inspector__excerpt">
+                {renderHighlightedText(cleanExcerpt, highlightTerms)}
+              </p>
+            </section>
+          );
+        })()}
 
         {/* File Path */}
         <section className="velo-ai-inspector__card" aria-label="文件路径">
           <div className="velo-ai-inspector__card-head">
             <span className="velo-ai-inspector__card-title">路径</span>
-            <button
-              type="button"
-              className="velo-ai-pill velo-ai-overview__compact-btn"
-              onClick={() => void handleCopyText(hit.path, 'path')}
-            >
-              {copiedPath ? '已复制' : '复制路径'}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {onFilterFolder && parentDir && (
+                <button
+                  type="button"
+                  className="velo-ai-pill velo-ai-overview__compact-btn"
+                  title={`筛选目录 ${parentDir}`}
+                  onClick={() => onFilterFolder(parentDir)}
+                >
+                  看同目录
+                </button>
+              )}
+              <button
+                type="button"
+                className="velo-ai-pill velo-ai-overview__compact-btn"
+                onClick={() => void handleCopyText(hit.path, 'path')}
+              >
+                {copiedPath ? '已复制' : '复制路径'}
+              </button>
+            </div>
           </div>
           <code className="velo-ai-inspector__path" title={hit.path}>
             {hit.path}

@@ -17,7 +17,10 @@ const DEFAULT_BROWSE_LIMIT: usize = 60;
 const MAX_BROWSE_LIMIT: usize = 500;
 const DEFAULT_COLOR_TOLERANCE: f32 = 28.0;
 const COLOR_CLOUD_MERGE_DELTA_E: f32 = 16.0;
+const COLOR_CLOUD_CHROMA_MIN: f32 = 12.0;
+const COLOR_CLOUD_SAME_LABEL_DEDUP_DELTA_E: f32 = 22.0;
 const MAX_COLOR_CLOUD_ITEMS: usize = 12;
+const MAX_NEUTRAL_CLOUD_ITEMS: usize = 3;
 const MAX_SUBFOLDERS: usize = 20;
 const MAX_RECENT_FAILURES: usize = 20;
 const MAX_SAMPLE_PATHS_PER_COLOR: usize = 3;
@@ -127,20 +130,61 @@ fn matches_scope(
     path_matches_any_folder(path, folders)
 }
 
+fn is_internal_artifact_folder(name: &str) -> bool {
+    if name.starts_with('_') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "output" | "assets" | "page-designs" | "mobile-page-designs" | "scripts" | "data"
+    )
+}
+
+fn is_generic_folder_name(name: &str) -> bool {
+    is_internal_artifact_folder(name)
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "generated"
+        )
+        || name == "用所选项目新建的文件夹"
+}
+
 fn parent_folder(path: &str) -> (String, String) {
     let p = Path::new(path);
     match p.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
             let full = parent.to_string_lossy().to_string();
-            let name = parent
+            let leaf = parent
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| full.clone());
-            (full, name)
+            let display = if is_generic_folder_name(&leaf) {
+                if let Some(grand_name) = parent
+                    .parent()
+                    .and_then(|gp| gp.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|s| !s.is_empty() && s != "/" && s != &leaf)
+                {
+                    format!("{grand_name}/{leaf}")
+                } else {
+                    leaf
+                }
+            } else {
+                leaf
+            };
+            (full, display)
         }
         _ => ("/".to_string(), "/".to_string()),
     }
+}
+
+fn raw_parent_leaf(path: &str) -> Option<String> {
+    Path::new(path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty() && s != "/")
 }
 
 /// Zero-query visual asset browser: lists indexed files sorted by recency, name, or size,
@@ -405,30 +449,90 @@ fn build_real_color_cloud(files: &[crate::store::IndexedFileSummary]) -> Vec<Col
         }
     }
 
-    clusters.sort_by(|a, b| {
-        b.file_ids
-            .len()
-            .cmp(&a.file_ids.len())
+    struct CandidateCloudColor {
+        item: ColorCloudItem,
+        chroma: f32,
+        weight: f64,
+        impact: f32,
+    }
+
+    let mut chromatic: Vec<CandidateCloudColor> = Vec::new();
+    let mut neutral: Vec<CandidateCloudColor> = Vec::new();
+
+    for cl in clusters {
+        let count = cl.file_ids.len();
+        let weight = cl.weight;
+        let (r, g, b) = cl.centroid_rgb();
+        let (l, a, bl) = rgb_to_lab(r, g, b);
+        let chroma = a.hypot(bl);
+        let impact = (count as f32) * (1.0 + (chroma / 40.0).min(1.5));
+        let item = ColorCloudItem {
+            hex: rgb_to_hex(r, g, b),
+            label: chinese_hue_label(l, a, bl).to_string(),
+            l,
+            a,
+            b: bl,
+            count,
+            sample_paths: cl.sample_paths,
+        };
+        let cand = CandidateCloudColor {
+            item,
+            chroma,
+            weight,
+            impact,
+        };
+        if chroma >= COLOR_CLOUD_CHROMA_MIN {
+            chromatic.push(cand);
+        } else {
+            neutral.push(cand);
+        }
+    }
+
+    neutral.sort_by(|a, b| {
+        b.item
+            .count
+            .cmp(&a.item.count)
             .then_with(|| b.weight.total_cmp(&a.weight))
     });
-    clusters.truncate(MAX_COLOR_CLOUD_ITEMS);
+    neutral.truncate(MAX_NEUTRAL_CLOUD_ITEMS);
 
-    clusters
-        .into_iter()
-        .map(|cl| {
-            let (r, g, b) = cl.centroid_rgb();
-            let (l, a, bl) = rgb_to_lab(r, g, b);
-            ColorCloudItem {
-                hex: rgb_to_hex(r, g, b),
-                label: chinese_hue_label(l, a, bl).to_string(),
-                l,
-                a,
-                b: bl,
-                count: cl.file_ids.len(),
-                sample_paths: cl.sample_paths,
-            }
-        })
-        .collect()
+    chromatic.sort_by(|a, b| {
+        b.impact
+            .total_cmp(&a.impact)
+            .then_with(|| b.item.count.cmp(&a.item.count))
+            .then_with(|| b.weight.total_cmp(&a.weight))
+    });
+
+    // Deduplicate overly-close chromatic clusters sharing the same Chinese hue label (ΔE < 22).
+    let chromatic_budget = MAX_COLOR_CLOUD_ITEMS.saturating_sub(neutral.len());
+    let mut chosen_chromatic: Vec<CandidateCloudColor> = Vec::new();
+    for cand in chromatic {
+        if chosen_chromatic.len() >= chromatic_budget {
+            break;
+        }
+        let too_close = chosen_chromatic.iter().any(|kept| {
+            kept.item.label == cand.item.label
+                && delta_e_lab(
+                    (cand.item.l, cand.item.a, cand.item.b),
+                    (kept.item.l, kept.item.a, kept.item.b),
+                ) < COLOR_CLOUD_SAME_LABEL_DEDUP_DELTA_E
+        });
+        if !too_close {
+            chosen_chromatic.push(cand);
+        }
+    }
+
+    // Vivid enamel colors first (ranked by impact/count), followed by up to 3 top neutrals.
+    let mut out: Vec<ColorCloudItem> = Vec::with_capacity(chosen_chromatic.len() + neutral.len());
+    for c in chosen_chromatic {
+        let _ = c.chroma;
+        out.push(c.item);
+    }
+    for n in neutral {
+        out.push(n.item);
+    }
+    out.truncate(MAX_COLOR_CLOUD_ITEMS);
+    out
 }
 
 /// Computes live library insights: modality breakdown, real Lab color cloud, subfolder counts,
@@ -462,7 +566,16 @@ pub fn library_insights(store: &IndexStore) -> Result<AiLibraryInsights> {
         .into_iter()
         .map(|(path, (name, count))| SubfolderCount { path, name, count })
         .collect();
-    subfolders.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
+    subfolders.sort_by(|a, b| {
+        let a_leaf = raw_parent_leaf(&format!("{}/_", a.path)).unwrap_or_default();
+        let b_leaf = raw_parent_leaf(&format!("{}/_", b.path)).unwrap_or_default();
+        let a_internal = is_internal_artifact_folder(&a_leaf);
+        let b_internal = is_internal_artifact_folder(&b_leaf);
+        a_internal
+            .cmp(&b_internal)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     subfolders.truncate(MAX_SUBFOLDERS);
 
     let color_cloud = build_real_color_cloud(&files);
@@ -602,14 +715,87 @@ fn common_char_prefix(strings: &[&str]) -> String {
     trimmed.to_string()
 }
 
+fn is_generic_filename_prefix(prefix: &str) -> bool {
+    let low = prefix.trim().to_ascii_lowercase();
+    if low.starts_with("chatgpt")
+        || low.starts_with("grok")
+        || low.starts_with("gemini_generated")
+        || low.starts_with("微信图片")
+    {
+        return true;
+    }
+    matches!(
+        low.as_str(),
+        "img"
+            | "dsc"
+            | "dcim"
+            | "pxl"
+            | "mvi"
+            | "vid"
+            | "mov"
+            | "image"
+            | "photo"
+            | "pic"
+            | "file"
+            | "frame"
+            | "screenshot"
+            | "screen shot"
+            | "截屏"
+            | "屏幕截图"
+            | "微信图片"
+            | "未命名"
+    )
+}
+
+const CLUSTER_DOMAIN_KEYWORDS: &[&str] = &[
+    "发簪", "胸针", "耳钉", "项链", "戒指", "摆件", "度母", "唐卡", "玉盘", "画框", "礼赠",
+];
+
 fn build_cluster_title(
     members: &[&PrimaryFileVector],
     dominant_colors: &[DominantColor],
 ) -> String {
+    let dominant_hue = dominant_colors
+        .first()
+        .map(|c| chinese_hue_label(c.l, c.a, c.b));
+
     let stems: Vec<&str> = members.iter().map(|m| stem_without_ext(&m.filename)).collect();
     let prefix = common_char_prefix(&stems);
-    if prefix.chars().count() >= 2 {
+    if prefix.chars().count() >= 2 && !is_generic_filename_prefix(&prefix) {
         return format!("{prefix} 系列");
+    }
+
+    let member_count = members.len().max(1);
+
+    // 1. Dominant non-root, non-generic subfolder (>= 60% of members).
+    let mut folder_counts: HashMap<String, usize> = HashMap::new();
+    for m in members {
+        if let Some(leaf) = raw_parent_leaf(&m.path)
+            && !is_generic_folder_name(&leaf)
+        {
+            *folder_counts.entry(leaf).or_insert(0) += 1;
+        }
+    }
+    if let Some((top_folder, cnt)) = folder_counts
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        && cnt * 10 >= member_count * 6
+    {
+        return match dominant_hue {
+            Some(hue) => format!("{top_folder} · {hue}系列"),
+            None => format!("{top_folder} 系列"),
+        };
+    }
+
+    // 2. Common non-generic Chinese product/domain keyword (>= 50% of member filenames).
+    for &kw in CLUSTER_DOMAIN_KEYWORDS {
+        let hit_cnt = members.iter().filter(|m| m.filename.contains(kw)).count();
+        if hit_cnt * 2 >= member_count {
+            return match dominant_hue {
+                Some(hue) => format!("{kw} · {hue}系列"),
+                None => format!("{kw} 系列"),
+            };
+        }
     }
 
     let mut mod_counts: HashMap<FileModality, usize> = HashMap::new();
@@ -622,8 +808,7 @@ fn build_cluster_title(
         .map(|(m, _)| m)
         .unwrap_or(FileModality::Image);
 
-    if let Some(first_color) = dominant_colors.first() {
-        let hue = chinese_hue_label(first_color.l, first_color.a, first_color.b);
+    if let Some(hue) = dominant_hue {
         return format!("{hue} {}系列", modality_label_zh(top_mod));
     }
 
@@ -1591,5 +1776,181 @@ mod tests {
         assert_eq!(truncated.total_candidates, 5);
         assert_eq!(truncated.points.len(), 2);
         assert!(truncated.points.iter().any(|p| p.path == "/map/one.jpg"));
+    }
+
+    #[test]
+    fn color_cloud_caps_neutrals_and_surfaces_vivid_enamel_colors() {
+        let store = IndexStore::open_in_memory().unwrap();
+        // 30 neutral-heavy files across 4 neutral shades (should be capped to max 3 neutrals).
+        for i in 0..30usize {
+            let hex = match i % 4 {
+                0 => "#1A1A1D", // 墨黑
+                1 => "#4A4E54", // 炭灰
+                2 => "#9BA0A6", // 银灰
+                _ => "#F2F1EC", // 瓷白
+            };
+            insert_item(
+                &store,
+                &format!("/lib/neutral_{i}.jpg"),
+                "/lib",
+                FileModality::Image,
+                100 + i as i64,
+                100,
+                vec![swatch(hex, 1.0)],
+                None,
+                None,
+            );
+        }
+        // 5 vivid enamel hues (2 files each) that must NOT be crowded out by neutrals.
+        for (idx, hex) in [
+            "#1A7F8E", // 孔雀蓝
+            "#1F7A52", // 祖母绿
+            "#C4372B", // 朱砂红
+            "#D4A438", // 鎏金
+            "#7B4FA3", // 紫罗兰
+        ]
+        .iter()
+        .enumerate()
+        {
+            for k in 0..2 {
+                insert_item(
+                    &store,
+                    &format!("/lib/enamel_{idx}_{k}.jpg"),
+                    "/lib",
+                    FileModality::Image,
+                    200 + (idx * 2 + k) as i64,
+                    100,
+                    vec![swatch(hex, 1.0)],
+                    None,
+                    None,
+                );
+            }
+        }
+
+        let insights = library_insights(&store).unwrap();
+        let neutral_count = insights
+            .color_cloud
+            .iter()
+            .filter(|c| c.a.hypot(c.b) < COLOR_CLOUD_CHROMA_MIN)
+            .count();
+        let chromatic_labels: Vec<&str> = insights
+            .color_cloud
+            .iter()
+            .filter(|c| c.a.hypot(c.b) >= COLOR_CLOUD_CHROMA_MIN)
+            .map(|c| c.label.as_str())
+            .collect();
+
+        assert!(neutral_count <= MAX_NEUTRAL_CLOUD_ITEMS, "got {neutral_count} neutrals");
+        assert!(insights.color_cloud.len() <= MAX_COLOR_CLOUD_ITEMS);
+        for expected in ["孔雀蓝", "祖母绿", "朱砂红", "鎏金", "紫罗兰"] {
+            assert!(
+                chromatic_labels.contains(&expected),
+                "missing vivid hue {expected} in {chromatic_labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn contextual_subfolders_and_smart_cluster_titles() {
+        let store = IndexStore::open_in_memory().unwrap();
+        // Internal artifact folder has MORE files (5) than real content folder (3)
+        for i in 0..5usize {
+            insert_item(
+                &store,
+                &format!("/图片/手机端手册/_shots/s_{i}.png"),
+                "/图片",
+                FileModality::Image,
+                10 + i as i64,
+                100,
+                vec![],
+                None,
+                None,
+            );
+        }
+        // Generic leaf folder under 视频
+        insert_item(
+            &store,
+            "/图片/视频/用所选项目新建的文件夹/clip.mp4",
+            "/图片",
+            FileModality::Video,
+            20,
+            100,
+            vec![],
+            None,
+            None,
+        );
+        // Real content folder 军舰 with generic IMG_ filenames
+        for i in 0..3usize {
+            insert_item(
+                &store,
+                &format!("/图片/军舰/IMG_00{i}.jpg"),
+                "/图片",
+                FileModality::Image,
+                30 + i as i64,
+                100,
+                vec![swatch("#1E2F54", 1.0)],
+                None,
+                Some(hot_vec(&[(5, 1.0), (6, 0.05 * i as f32)])),
+            );
+        }
+        // Cross-folder items sharing domain keyword 度母
+        insert_item(
+            &store,
+            "/图片/A/新款绿度母.jpg",
+            "/图片",
+            FileModality::Image,
+            40,
+            100,
+            vec![swatch("#D4A438", 1.0)],
+            None,
+            Some(hot_vec(&[(25, 1.0), (26, 0.05)])),
+        );
+        insert_item(
+            &store,
+            "/图片/B/收藏级度母画.jpg",
+            "/图片",
+            FileModality::Image,
+            41,
+            100,
+            vec![swatch("#D4A438", 1.0)],
+            None,
+            Some(hot_vec(&[(25, 1.0), (26, 0.08)])),
+        );
+
+        let insights = library_insights(&store).unwrap();
+        // Normal folder 军舰 must rank ahead of internal _shots folder!
+        assert_eq!(insights.subfolders[0].name, "军舰");
+        let shots = insights
+            .subfolders
+            .iter()
+            .find(|s| s.path.ends_with("/_shots"))
+            .unwrap();
+        assert_eq!(shots.name, "手机端手册/_shots");
+        let generic_vid = insights
+            .subfolders
+            .iter()
+            .find(|s| s.path.contains("用所选项目新建的文件夹"))
+            .unwrap();
+        assert_eq!(generic_vid.name, "视频/用所选项目新建的文件夹");
+
+        let clusters = cluster_similar_files(
+            &store,
+            &AiClusterRequest {
+                threshold: Some(0.85),
+                min_size: Some(2),
+                max_clusters: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let titles: Vec<&str> = clusters.clusters.iter().map(|c| c.title.as_str()).collect();
+        assert!(
+            titles.iter().any(|t| *t == "军舰 · 藏青系列"),
+            "expected subfolder title, got: {titles:?}"
+        );
+        assert!(
+            titles.iter().any(|t| *t == "度母 · 鎏金系列"),
+            "expected keyword title, got: {titles:?}"
+        );
     }
 }

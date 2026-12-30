@@ -2,6 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import { AI_MODALITY_LABELS, type AiSearchHit } from '../types/ai';
 import { useAiThumbnails } from '../hooks/useAiThumbnails';
 import { formatBytes } from '../utils/veloQueryFilters';
+import { sanitizeDisplayExcerpt } from '../utils/aiHighlight';
 
 export type AiCompareModalProps = {
   items: readonly AiSearchHit[];
@@ -11,6 +12,7 @@ export type AiCompareModalProps = {
   onCopyImage?: (hit: AiSearchHit) => Promise<void> | void;
   onFindSimilar?: (hit: AiSearchHit) => Promise<void> | void;
   onSelectColor?: (hex: string) => void;
+  onToggleStar?: (hit: AiSearchHit) => void;
 };
 
 export function AiCompareModal({
@@ -21,6 +23,7 @@ export function AiCompareModal({
   onCopyImage,
   onFindSimilar,
   onSelectColor,
+  onToggleStar,
 }: AiCompareModalProps): React.JSX.Element | null {
   const compareItems = useMemo(() => items.slice(0, 4), [items]);
   const paths = useMemo(() => compareItems.map((it) => it.path), [compareItems]);
@@ -104,6 +107,24 @@ export function AiCompareModal({
                       <span>{AI_MODALITY_LABELS[hit.modality]}</span>
                     </div>
                   )}
+                  {onToggleStar ? (
+                    <button
+                      type="button"
+                      className={`velo-ai-gcard__star-btn${hit.starred ? ' is-starred' : ''}`}
+                      style={{ left: 8, right: 'auto' }}
+                      aria-label={
+                        hit.starred ? `取消收藏 ${hit.filename}` : `收藏 ${hit.filename}`
+                      }
+                      aria-pressed={Boolean(hit.starred)}
+                      title={hit.starred ? '已收藏（点击取消）' : '加入收藏'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleStar(hit);
+                      }}
+                    >
+                      {hit.starred ? '★' : '☆'}
+                    </button>
+                  ) : null}
                   {onRemoveItem && compareItems.length > 2 ? (
                     <button
                       type="button"
@@ -167,8 +188,10 @@ export function AiCompareModal({
 
                   {hit.note ? (
                     <p className="velo-ai-compare-col__note">{hit.note}</p>
-                  ) : hit.excerpt ? (
-                    <p className="velo-ai-compare-col__note">{hit.excerpt}</p>
+                  ) : sanitizeDisplayExcerpt(hit.excerpt) ? (
+                    <p className="velo-ai-compare-col__note">
+                      {sanitizeDisplayExcerpt(hit.excerpt)}
+                    </p>
                   ) : null}
                 </div>
 

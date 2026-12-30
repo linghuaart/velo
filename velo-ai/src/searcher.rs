@@ -86,19 +86,68 @@ impl FileHitBuilder {
     }
 }
 
+/// Computes `(mean, std, max)` for a slice of floats.
+/// Returns `std = 0.0` if fewer than 2 items or standard deviation is near zero.
+fn mean_and_std(values: &[f32]) -> (f32, f32, f32) {
+    if values.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let n = values.len() as f32;
+    let mean = values.iter().copied().sum::<f32>() / n;
+    let max_val = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if values.len() < 2 {
+        return (mean, 0.0, max_val);
+    }
+    let var = values
+        .iter()
+        .map(|&v| {
+            let d = v - mean;
+            d * d
+        })
+        .sum::<f32>()
+        / n;
+    let std = var.sqrt();
+    if !std.is_finite() || std <= 1e-6 {
+        (mean, 0.0, max_val)
+    } else {
+        (mean, std, max_val)
+    }
+}
+
+#[inline]
+fn z_score_value(value: f32, mean: f32, std: f32) -> f32 {
+    if !std.is_finite() || std <= 1e-6 {
+        0.0
+    } else {
+        (value - mean) / std
+    }
+}
+
 /// Classifies a pure vector match into `Some(true)` (strong), `Some(false)` (weak tail),
 /// or `None` (irrelevant noise dropped cleanly so "nothing found" is honest).
 ///
-/// Calibrated for both homogeneous filtered folders (e.g. 20 enamel hairpins where every
-/// cosine is high even when half have `z < 0`) and broad cross-modal text→image libraries
-/// where true matches can sit around `0.22–0.35` with high `z_score`.
+/// Handles both:
+/// - High-anisotropy real EmbeddingGemma 2 corpora (e.g. pairwise cosine `mean ≈ 0.66, std ≈ 0.09`),
+///   separating genuine hits via standardized z-score while preserving homogeneous small folders.
+/// - Isotropic / small / synthetic corpora where cosine sits near `0.0` for unrelated items.
 fn classify_vector_relevance(
     cos: f32,
     z: f32,
+    mean: f32,
+    std: f32,
+    max_cos: f32,
     candidate_count: usize,
     is_visual_similar: bool,
 ) -> Option<bool> {
     if is_visual_similar {
+        if candidate_count >= 6 && mean >= 0.55 {
+            let drop_floor = (mean + 0.25 * std).max(0.45);
+            if cos < drop_floor {
+                return None;
+            }
+            let is_strong = cos >= 0.78 || (cos >= 0.68 && z >= 1.15);
+            return Some(is_strong);
+        }
         let drop_floor = if candidate_count < 4 { 0.15 } else { 0.32 };
         if cos < drop_floor {
             return None;
@@ -109,7 +158,32 @@ fn classify_vector_relevance(
         return Some(is_strong);
     }
 
-    // High absolute cosine is always strong (prevents z-score collapse inside homogeneous folders).
+    if candidate_count >= 6 && mean >= 0.45 {
+        // Homogeneous small-folder guard (e.g. 10 enamel brooches all cos 0.65..0.75).
+        if std < 0.04 && max_cos >= 0.60 && candidate_count <= 25 {
+            let gap = max_cos - cos;
+            if gap <= 0.12 {
+                return Some(true);
+            }
+            if gap <= 0.18 {
+                return Some(false);
+            }
+            return None;
+        }
+        // Standard high-anisotropy EmbeddingGemma 2 corpus.
+        if cos < 0.22 {
+            return None;
+        }
+        if z >= 1.35 {
+            return Some(true);
+        }
+        if z >= 0.55 {
+            return Some(false);
+        }
+        return None;
+    }
+
+    // High absolute cosine is always strong on isotropic / small corpora.
     if cos >= 0.52 {
         return Some(true);
     }
@@ -121,7 +195,7 @@ fn classify_vector_relevance(
         return Some(cos >= 0.35);
     }
 
-    // Broad corpus: allow high-z cross-modal matches down to cos >= 0.22, drop orthogonal noise.
+    // Broad isotropic corpus: allow high-z cross-modal matches down to cos >= 0.22, drop orthogonal noise.
     if cos >= 0.30 && z >= 0.45 {
         return Some(true);
     }
@@ -408,20 +482,68 @@ impl HybridSearcher {
                 if !candidates.is_empty() {
                     used_semantic = true;
                     let cosines: Vec<f32> = candidates.iter().map(|&(_, c)| c).collect();
-                    let zs = z_scores(&cosines);
+                    let (global_mean, global_std, global_max) = mean_and_std(&cosines);
                     let is_visual_similar = vec_source == MatchSource::VisualSimilar;
                     let candidate_count = candidates.len();
 
-                    for (k, &(idx, cos)) in candidates.iter().enumerate() {
+                    // Per-modality baselines (only for modalities with >= 6 scored segments)
+                    // plus per-file segment counts for max-of-K extreme-value bias correction.
+                    let mut mod_values: HashMap<FileModality, Vec<f32>> = HashMap::new();
+                    let mut seg_count_by_file: HashMap<i64, usize> = HashMap::new();
+                    for &(idx, cos) in &candidates {
                         let meta = &index.metas[idx];
-                        let z = zs[k];
-                        let Some(seg_strong) =
-                            classify_vector_relevance(cos, z, candidate_count, is_visual_similar)
-                        else {
+                        mod_values.entry(meta.modality).or_default().push(cos);
+                        *seg_count_by_file.entry(meta.file_id).or_insert(0) += 1;
+                    }
+                    let mod_stats: HashMap<FileModality, (f32, f32, f32, usize)> = mod_values
+                        .into_iter()
+                        .filter(|(_, vals)| vals.len() >= 6)
+                        .map(|(m, vals)| {
+                            let count_m = vals.len();
+                            let (mean_m, std_m, max_m) = mean_and_std(&vals);
+                            (m, (mean_m, std_m, max_m, count_m))
+                        })
+                        .collect();
+
+                    for &(idx, cos) in &candidates {
+                        let meta = &index.metas[idx];
+                        let z_global = z_score_value(cos, global_mean, global_std);
+                        let (z_eff, eff_mean, eff_std, eff_max, eff_count) = if !is_visual_similar {
+                            if let Some(&(mean_m, std_m, max_m, count_m)) =
+                                mod_stats.get(&meta.modality)
+                            {
+                                let z_mod = z_score_value(cos, mean_m, std_m);
+                                (z_mod, mean_m, std_m, max_m, count_m)
+                            } else {
+                                (z_global, global_mean, global_std, global_max, candidate_count)
+                            }
+                        } else {
+                            (z_global, global_mean, global_std, global_max, candidate_count)
+                        };
+
+                        // Mild extreme-value penalty for multi-segment files (e.g. 11-segment video)
+                        // so noisy frames do not beat single-segment photos solely by max-of-K.
+                        let seg_k = seg_count_by_file.get(&meta.file_id).copied().unwrap_or(1);
+                        let max_k_penalty = if seg_k > 1 {
+                            0.16 * (seg_k as f32).ln()
+                        } else {
+                            0.0
+                        };
+                        let z_adj = z_eff - max_k_penalty;
+                        let Some(seg_strong) = classify_vector_relevance(
+                            cos,
+                            z_adj,
+                            eff_mean,
+                            eff_std,
+                            eff_max,
+                            eff_count,
+                            is_visual_similar,
+                        ) else {
                             continue;
                         };
-                        // Blend raw cosine and standardized z-score so single-item and large sets both rank sensibly.
-                        let seg_score = 0.55 * cos + 0.45 * (z / 3.0).clamp(-1.0, 1.5);
+                        // Blend bias-corrected cosine and z-score so single-item and large anisotropic sets both rank sensibly.
+                        let cos_adj = cos - max_k_penalty * eff_std;
+                        let seg_score = 0.55 * cos_adj + 0.45 * (z_adj / 3.0).clamp(-1.0, 1.5);
                         let color_bonus = color_hex
                             .and_then(|hex| matches_color_filter(&meta.dominant_colors, hex, color_tol))
                             .map(|de| 0.25 * (1.0 - (de / color_tol)).clamp(0.0, 1.0))
@@ -438,7 +560,7 @@ impl HybridSearcher {
                                 if seg_score > existing.best_seg_score {
                                     existing.best_seg_score = seg_score;
                                     existing.cosine = Some(cos);
-                                    existing.z_score = Some(z);
+                                    existing.z_score = Some(z_adj);
                                     existing.loc = meta.loc;
                                     existing.loc_end = meta.loc_end;
                                     existing.excerpt = meta.excerpt.clone();
@@ -456,7 +578,7 @@ impl HybridSearcher {
                                         filename: meta.filename.clone(),
                                         modality: meta.modality,
                                         score: 0.0,
-                                        z_score: Some(z),
+                                        z_score: Some(z_adj),
                                         cosine: Some(cos),
                                         match_sources: sources,
                                         excerpt: meta.excerpt.clone(),
@@ -1168,5 +1290,175 @@ mod tests {
         assert_eq!(res.hits.len(), 1);
         assert_eq!(res.strong_count, 1);
         assert_eq!(res.hits[0].path, "/enamel/photo_0.webp");
+    }
+
+    #[test]
+    fn anisotropic_embeddinggemma_corpus_separates_strong_weak_and_drops_noise() {
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+
+        let mut cosines = Vec::with_capacity(40);
+        // 3 true hits: 0.76, 0.78, 0.80
+        cosines.extend_from_slice(&[0.76, 0.78, 0.80]);
+        // 7 mild hits: 0.69..0.72
+        cosines.extend_from_slice(&[0.69, 0.695, 0.70, 0.705, 0.71, 0.715, 0.72]);
+        // 30 background items: 0.61..0.67
+        for i in 0..30 {
+            cosines.push(0.61 + (i as f32) * (0.06 / 29.0));
+        }
+
+        for (i, &c) in cosines.iter().enumerate() {
+            let mut v = vec![0.0f32; EMBEDDING_DIM];
+            v[0] = c;
+            v[1 + i] = (1.0 - c * c).sqrt();
+            store
+                .upsert_file_with_segments(
+                    &FileUpsert {
+                        path: format!("/lib/item_{i:02}.jpg"),
+                        filename: format!("item_{i:02}.jpg"),
+                        folder_root: "/lib".to_string(),
+                        modality: FileModality::Image,
+                        mtime: 100 + i as i64,
+                        size: 500,
+                        content_hash: None,
+                        dominant_colors: vec![],
+                        width: Some(500),
+                        height: Some(500),
+                    },
+                    &[SegmentInput {
+                        segment_kind: "image".to_string(),
+                        modality: FileModality::Image,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: None,
+                        body_text: None,
+                        ocr_text: None,
+                        vec: Some(v),
+                    }],
+                )
+                .unwrap();
+        }
+
+        let searcher = HybridSearcher::new(store);
+        let res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "戒指".to_string(),
+                    limit: 60,
+                    ..Default::default()
+                },
+                Some(&unit_vec(&[0])),
+            )
+            .unwrap();
+
+        // Expect 3 strong hits, 7 weak folded hits, and all 30 background items cleanly dropped.
+        assert_eq!(res.strong_count, 3, "hits: {:?}", res.hits.iter().map(|h| (&h.filename, h.cosine, h.z_score)).collect::<Vec<_>>());
+        assert_eq!(res.hits.len(), 10, "expected 3 strong + 7 weak, got {}", res.hits.len());
+        assert_eq!(res.hits[0].filename, "item_02.jpg");
+        assert_eq!(res.hits[1].filename, "item_01.jpg");
+        assert_eq!(res.hits[2].filename, "item_00.jpg");
+    }
+
+    #[test]
+    fn multisegment_video_max_of_k_and_per_modality_baseline_calibration() {
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+
+        // 10 single-segment images: 1 target red ring photo at cos=0.71, 9 other images around cos=0.60..0.64.
+        for i in 0..10usize {
+            let cos = if i == 0 {
+                0.71
+            } else {
+                0.60 + (i as f32) * 0.004
+            };
+            let mut v = vec![0.0f32; EMBEDDING_DIM];
+            v[0] = cos;
+            v[1 + i] = (1.0 - cos * cos).sqrt();
+            store
+                .upsert_file_with_segments(
+                    &FileUpsert {
+                        path: format!("/lib/img_{i}.jpg"),
+                        filename: format!("img_{i}.jpg"),
+                        folder_root: "/lib".to_string(),
+                        modality: FileModality::Image,
+                        mtime: 100 + i as i64,
+                        size: 500,
+                        content_hash: None,
+                        dominant_colors: vec![],
+                        width: Some(500),
+                        height: Some(500),
+                    },
+                    &[SegmentInput {
+                        segment_kind: "image".to_string(),
+                        modality: FileModality::Image,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: None,
+                        body_text: None,
+                        ocr_text: None,
+                        vec: Some(v),
+                    }],
+                )
+                .unwrap();
+        }
+
+        // 1 multi-segment video with 10 segments whose baseline is systematically higher (0.69..0.725).
+        // Because of per-modality baseline calibration + max-of-K correction, the target photo MUST outrank the video!
+        let video_segs: Vec<SegmentInput> = (0..10usize)
+            .map(|k| {
+                let cos = if k == 9 {
+                    0.725
+                } else {
+                    0.69 + (k as f32) * 0.003
+                };
+                let mut v = vec![0.0f32; EMBEDDING_DIM];
+                v[0] = cos;
+                v[50 + k] = (1.0 - cos * cos).sqrt();
+                SegmentInput {
+                    segment_kind: "video_keyframe".to_string(),
+                    modality: FileModality::Video,
+                    loc: Some((k * 10) as f64),
+                    loc_end: Some(((k + 1) * 10) as f64),
+                    excerpt: Some("订货流程视频".to_string()),
+                    body_text: None,
+                    ocr_text: None,
+                    vec: Some(v),
+                }
+            })
+            .collect();
+        store
+            .upsert_file_with_segments(
+                &FileUpsert {
+                    path: "/lib/订货流程.mp4".to_string(),
+                    filename: "订货流程.mp4".to_string(),
+                    folder_root: "/lib".to_string(),
+                    modality: FileModality::Video,
+                    mtime: 200,
+                    size: 50000,
+                    content_hash: None,
+                    dominant_colors: vec![],
+                    width: Some(1280),
+                    height: Some(720),
+                },
+                &video_segs,
+            )
+            .unwrap();
+
+        let searcher = HybridSearcher::new(store);
+        let res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "红釉戒指".to_string(),
+                    limit: 20,
+                    ..Default::default()
+                },
+                Some(&unit_vec(&[0])),
+            )
+            .unwrap();
+
+        assert!(!res.hits.is_empty());
+        assert_eq!(
+            res.hits[0].filename, "img_0.jpg",
+            "expected actual ring photo to outrank multi-segment video, got: {:?}",
+            res.hits.iter().map(|h| (&h.filename, h.cosine, h.z_score, h.score)).collect::<Vec<_>>()
+        );
     }
 }

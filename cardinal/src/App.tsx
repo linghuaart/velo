@@ -2028,6 +2028,45 @@ function App() {
               <kbd>Esc</kbd> 隐身
             </span>
           </div>
+        ) : isAiWorkbenchActive ? (
+          <div className="velo-ai-footer-bar" role="status" data-testid="ai-footer-bar">
+            <div className="velo-ai-footer-bar__left">
+              <span
+                className={`velo-ai-badge__dot${
+                  ai.indexProgress?.is_indexing || ai.status?.is_indexing ? ' is-indexing' : ''
+                }`}
+                aria-hidden="true"
+                style={{
+                  background:
+                    ai.indexProgress?.is_indexing || ai.status?.is_indexing
+                      ? '#f59e0b'
+                      : '#22c55e',
+                }}
+              />
+              <span>
+                {ai.indexProgress?.is_indexing || ai.status?.is_indexing
+                  ? '正在索引…'
+                  : 'AI 工作台就绪'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                已索引 {(ai.status?.stats.indexed_files ?? ai.insights?.indexed_files ?? 0).toLocaleString()} 项 ·{' '}
+                {(ai.status?.stats.vector_count ?? ai.insights?.vector_count ?? 0).toLocaleString()} 向量
+              </span>
+            </div>
+            <div className="velo-ai-footer-bar__right">
+              <span className="velo-ai-footer-bar__hints">
+                ⌘V 以图搜图 · Space 快速预览 · ⌘点击多选对比
+              </span>
+              <button
+                type="button"
+                className="velo-btn velo-btn--ghost velo-btn--xs"
+                onClick={() => handleSearchModeChange('fast')}
+              >
+                返回极速文件名
+              </button>
+            </div>
+          </div>
         ) : (
           <StatusBar
             scannedFiles={scannedFiles}

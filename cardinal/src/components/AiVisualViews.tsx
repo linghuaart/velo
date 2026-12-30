@@ -22,6 +22,7 @@ export type AiClustersViewProps = {
   onSelectHit: (hit: AiSearchHit) => void;
   onOpenHit?: (hit: AiSearchHit) => Promise<void> | void;
   onFindSimilar?: (hit: AiSearchHit) => Promise<void> | void;
+  onCompareCluster?: (members: AiSearchHit[]) => void;
   onSelectColor?: (hex: string) => void;
   error?: string | null;
   onRefresh?: () => void;
@@ -35,6 +36,7 @@ type ClusterCardProps = {
   onSelectHit: (hit: AiSearchHit) => void;
   onOpenHit?: (hit: AiSearchHit) => Promise<void> | void;
   onFindSimilar?: (hit: AiSearchHit) => Promise<void> | void;
+  onCompareCluster?: (members: AiSearchHit[]) => void;
   onSelectColor?: (hex: string) => void;
 };
 
@@ -45,6 +47,7 @@ function ClusterCard({
   onSelectHit,
   onOpenHit,
   onFindSimilar,
+  onCompareCluster,
   onSelectColor,
 }: ClusterCardProps): React.JSX.Element {
   const simPct = Math.round(Math.min(1, Math.max(0, cluster.avg_similarity)) * 100);
@@ -53,6 +56,7 @@ function ClusterCard({
     0,
   );
   const seed = cluster.members[0] ?? null;
+  const canCompare = Boolean(cluster.members.length >= 2 && onCompareCluster);
 
   return (
     <article className="velo-ai-cluster-card">
@@ -64,14 +68,27 @@ function ClusterCard({
           <span className="velo-ai-badge velo-ai-badge--accent">相似度 {simPct}%</span>
           <span className="velo-ai-badge velo-ai-badge--muted">{cluster.members.length} 项</span>
         </div>
-        {seed && onFindSimilar && (
-          <button
-            type="button"
-            className="velo-ai-pill"
-            onClick={() => void onFindSimilar(seed)}
-          >
-            以此展开相似搜索
-          </button>
+        {(canCompare || (seed && onFindSimilar)) && (
+          <div className="velo-ai-cluster-card__actions">
+            {canCompare && (
+              <button
+                type="button"
+                className="velo-ai-pill"
+                onClick={() => onCompareCluster?.(cluster.members)}
+              >
+                并排对比
+              </button>
+            )}
+            {seed && onFindSimilar && (
+              <button
+                type="button"
+                className="velo-ai-pill"
+                onClick={() => void onFindSimilar(seed)}
+              >
+                以此展开相似搜索
+              </button>
+            )}
+          </div>
         )}
       </header>
 
@@ -99,6 +116,16 @@ function ClusterCard({
         {cluster.members.map((member) => {
           const thumb = thumbnails[member.path];
           const isSelected = selectedPath === member.path;
+          const rawSim =
+            member.cosine != null && Number.isFinite(member.cosine)
+              ? member.cosine
+              : Number.isFinite(member.score)
+                ? member.score
+                : null;
+          const memberSimPct =
+            rawSim != null && rawSim > 0
+              ? Math.round(Math.min(1, Math.max(0, rawSim)) * 100)
+              : null;
           return (
             <button
               key={member.path}
@@ -110,18 +137,28 @@ function ClusterCard({
               aria-label={`查看 ${member.filename}`}
               aria-pressed={isSelected}
             >
-              {thumb ? (
-                <img
-                  src={thumb}
-                  alt={member.filename}
-                  className="velo-ai-cluster-tile__img"
-                  draggable={false}
-                />
-              ) : (
-                <span className="velo-ai-cluster-tile__fallback">
-                  {AI_MODALITY_LABELS[member.modality]}
-                </span>
-              )}
+              <span className="velo-ai-cluster-tile__media">
+                {thumb ? (
+                  <img
+                    src={thumb}
+                    alt={member.filename}
+                    className="velo-ai-cluster-tile__img"
+                    draggable={false}
+                  />
+                ) : (
+                  <span className="velo-ai-cluster-tile__fallback">
+                    {AI_MODALITY_LABELS[member.modality]}
+                  </span>
+                )}
+                {member.starred && (
+                  <span className="velo-ai-cluster-tile__star" aria-label="已收藏">
+                    ★
+                  </span>
+                )}
+                {memberSimPct != null && (
+                  <span className="velo-ai-cluster-tile__sim">{memberSimPct}%</span>
+                )}
+              </span>
               <span className="velo-ai-cluster-tile__name">{member.filename}</span>
             </button>
           );
@@ -140,6 +177,7 @@ export function AiClustersView({
   onSelectHit,
   onOpenHit,
   onFindSimilar,
+  onCompareCluster,
   onSelectColor,
   error = null,
   onRefresh,
@@ -237,6 +275,7 @@ export function AiClustersView({
               onSelectHit={onSelectHit}
               onOpenHit={onOpenHit}
               onFindSimilar={onFindSimilar}
+              onCompareCluster={onCompareCluster}
               onSelectColor={onSelectColor}
             />
           ))}
@@ -269,6 +308,28 @@ const VIEW_HEIGHT = 560;
 const MAP_PADDING = 56;
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 6;
+
+function getFolderDisplayName(folder: string): string | null {
+  const trimmed = folder.trim().replace(/[\\/]+$/, '');
+  if (!trimmed || trimmed === '.') return null;
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  const base = parts[parts.length - 1]?.trim() ?? '';
+  if (!base || base === '.') return null;
+  return base;
+}
+
+type MapLandmark = {
+  label: string;
+  cx: number;
+  cy: number;
+  count: number;
+};
+
+type MapNeighborItem = {
+  point: AiVisualMapPoint;
+  similarity: number | null;
+  isFocus: boolean;
+};
 
 function pointToSearchHit(
   point: AiVisualMapPoint,
@@ -463,6 +524,89 @@ export function AiVisualMapView({
       .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [edges, coordByPath]);
 
+  const landmarks = useMemo<MapLandmark[]>(() => {
+    if (projectedPoints.length < 3) return [];
+    const internalFolders = new Set([
+      '_shots',
+      '_opt',
+      'output',
+      'assets',
+      'page-designs',
+      'mobile-page-designs',
+      'generated',
+      'scripts',
+      'data',
+      '用所选项目新建的文件夹',
+    ]);
+    const groups = new Map<string, { sumX: number; sumY: number; count: number; isInternal: boolean }>();
+    for (const item of projectedPoints) {
+      const label = getFolderDisplayName(item.point.folder);
+      if (!label) continue;
+      const isInternal = label.startsWith('_') || internalFolders.has(label.toLowerCase());
+      const existing = groups.get(label);
+      if (existing) {
+        existing.sumX += item.cx;
+        existing.sumY += item.cy;
+        existing.count += 1;
+      } else {
+        groups.set(label, { sumX: item.cx, sumY: item.cy, count: 1, isInternal });
+      }
+    }
+    const candidates = Array.from(groups.entries())
+      .filter(([, g]) => g.count >= 3)
+      .sort((a, b) => Number(a[1].isInternal) - Number(b[1].isInternal) || b[1].count - a[1].count)
+      .map(([label, g]) => ({
+        label,
+        cx: g.sumX / g.count,
+        cy: g.sumY / g.count,
+        count: g.count,
+      }));
+    // Prevent overlapping SVG landmark labels within 72px of an already placed landmark.
+    const placed: MapLandmark[] = [];
+    for (const cand of candidates) {
+      if (placed.length >= 5) break;
+      const tooClose = placed.some((p) => Math.hypot(p.cx - cand.cx, p.cy - cand.cy) < 72);
+      if (!tooClose) placed.push(cand);
+    }
+    return placed;
+  }, [projectedPoints]);
+
+  const neighborStripItems = useMemo<MapNeighborItem[]>(() => {
+    if (!focusPath || activeEdges.length === 0) return [];
+    const focusEntry = coordByPath.get(focusPath);
+    if (!focusEntry) return [];
+    const seen = new Set<string>([focusPath]);
+    const neighbors: MapNeighborItem[] = [];
+    for (const { edge } of activeEdges) {
+      const otherPath =
+        edge.source_path === focusPath
+          ? edge.target_path
+          : edge.target_path === focusPath
+            ? edge.source_path
+            : null;
+      if (!otherPath || seen.has(otherPath)) continue;
+      const other = coordByPath.get(otherPath);
+      if (!other) continue;
+      seen.add(otherPath);
+      neighbors.push({
+        point: other.point,
+        similarity: edge.similarity,
+        isFocus: false,
+      });
+    }
+    neighbors.sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0));
+    return [
+      { point: focusEntry.point, similarity: null, isFocus: true },
+      ...neighbors.slice(0, 6),
+    ];
+  }, [activeEdges, coordByPath, focusPath]);
+
+  const neighborStripPaths = useMemo(
+    () => neighborStripItems.map((item) => item.point.path),
+    [neighborStripItems],
+  );
+  const neighborThumbnails = useAiThumbnails(neighborStripPaths, 160);
+
   const clampPan = useCallback((x: number, y: number, currentZoom: number) => {
     const maxX = Math.max(VIEW_WIDTH * 0.65, (VIEW_WIDTH * currentZoom) / 2);
     const maxY = Math.max(VIEW_HEIGHT * 0.65, (VIEW_HEIGHT * currentZoom) / 2);
@@ -482,6 +626,9 @@ export function AiVisualMapView({
     const stage = stageRef.current;
     if (!stage) return;
     const onNativeWheel = (e: WheelEvent) => {
+      if (e.target instanceof Element && e.target.closest('.velo-ai-map-neighbors')) {
+        return;
+      }
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.15 : 0.87;
       setZoom((prev) => {
@@ -499,7 +646,10 @@ export function AiVisualMapView({
       if (e.button !== 0) return;
       // Never capture or pan when pressing interactive controls or SVG map nodes,
       // otherwise pointer capture retargets pointerup/click away from the node in WKWebView.
-      if (e.target instanceof Element && e.target.closest('button, .velo-ai-map-node')) {
+      if (
+        e.target instanceof Element &&
+        e.target.closest('button, .velo-ai-map-node, .velo-ai-map-neighbors')
+      ) {
         return;
       }
       dragRef.current = {
@@ -722,6 +872,23 @@ export function AiVisualMapView({
                 })}
               </g>
 
+              {/* Spatial Region Landmarks */}
+              {landmarks.length > 0 && (
+                <g className="velo-ai-map-landmarks" aria-hidden="true">
+                  {landmarks.map((lm) => (
+                    <text
+                      key={lm.label}
+                      x={lm.cx}
+                      y={lm.cy}
+                      className="velo-ai-map-landmark"
+                      fontSize={12 / Math.pow(zoom, 0.35)}
+                    >
+                      {lm.label}
+                    </text>
+                  ))}
+                </g>
+              )}
+
               {/* Constellation Nodes */}
               <g className="velo-ai-map-nodes">
                 {projectedPoints.map(({ point, cx, cy }) => {
@@ -778,6 +945,63 @@ export function AiVisualMapView({
               </g>
             </g>
           </svg>
+        )}
+
+        {!focusPath && points.length > 0 && (
+          <div className="velo-ai-map-legend" aria-hidden="true">
+            滚轮缩放 · 拖拽平移 · 点击星点查看详情与相似连线
+          </div>
+        )}
+
+        {neighborStripItems.length > 1 && (
+          <div
+            className="velo-ai-map-neighbors"
+            role="group"
+            aria-label="当前焦点及最相似邻近文件"
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
+            {neighborStripItems.map((item) => {
+              const thumb = neighborThumbnails[item.point.path];
+              const simPct =
+                item.similarity != null && Number.isFinite(item.similarity)
+                  ? Math.round(Math.min(1, Math.max(0, item.similarity)) * 100)
+                  : null;
+              return (
+                <button
+                  key={item.point.path}
+                  type="button"
+                  className={`velo-ai-map-neighbors__tile${item.isFocus ? ' is-focus' : ''}`}
+                  title={item.point.filename}
+                  aria-label={
+                    item.isFocus
+                      ? `焦点 ${item.point.filename}`
+                      : `查看相似项 ${item.point.filename}`
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlePointClick(item.point);
+                  }}
+                >
+                  <span className="velo-ai-map-neighbors__media">
+                    {thumb ? (
+                      <img src={thumb} alt={item.point.filename} draggable={false} />
+                    ) : (
+                      <span className="velo-ai-map-neighbors__fallback">
+                        {AI_MODALITY_LABELS[item.point.modality]}
+                      </span>
+                    )}
+                    {item.isFocus ? (
+                      <span className="velo-ai-map-neighbors__sim">焦点</span>
+                    ) : simPct != null ? (
+                      <span className="velo-ai-map-neighbors__sim">{simPct}%</span>
+                    ) : null}
+                  </span>
+                  <span className="velo-ai-map-neighbors__name">{item.point.filename}</span>
+                </button>
+              );
+            })}
+          </div>
         )}
 
         {hovered && stageRect && (

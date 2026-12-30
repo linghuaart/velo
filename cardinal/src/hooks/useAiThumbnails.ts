@@ -3,8 +3,10 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ThumbnailResult } from '../types/velo';
 
 const DEFAULT_THUMBNAIL_SIZE = 240;
-const BATCH_SIZE = 24;
+const FIRST_BATCH_SIZE = 5;
+const BATCH_SIZE = 16;
 const MAX_CACHE_ENTRIES = 600;
+const MAX_BACKEND_THUMBNAIL_SIZE = 320;
 
 type CacheEntry = { status: 'ok'; dataUrl: string } | { status: 'empty' };
 
@@ -20,7 +22,7 @@ function normalizeSize(size: number | undefined): number {
   if (size == null || !Number.isFinite(size) || size <= 0) {
     return DEFAULT_THUMBNAIL_SIZE;
   }
-  return Math.round(Math.min(1024, Math.max(64, size)));
+  return Math.round(Math.min(MAX_BACKEND_THUMBNAIL_SIZE, Math.max(64, size)));
 }
 
 function makeCacheKey(path: string, size: number): string {
@@ -114,15 +116,21 @@ function flushPendingQueue(): void {
   const jobs: Array<{ size: number; batch: string[] }> = [];
   for (const [size, pathSet] of pendingBySize.entries()) {
     const uniquePaths = Array.from(pathSet);
-    for (let i = 0; i < uniquePaths.length; i += BATCH_SIZE) {
+    if (uniquePaths.length === 0) continue;
+    // Prioritize the first visible row/fold in a small fast batch so above-the-fold cards paint immediately.
+    jobs.push({ size, batch: uniquePaths.slice(0, FIRST_BATCH_SIZE) });
+    for (let i = FIRST_BATCH_SIZE; i < uniquePaths.length; i += BATCH_SIZE) {
       jobs.push({ size, batch: uniquePaths.slice(i, i + BATCH_SIZE) });
     }
   }
   pendingBySize.clear();
 
-  for (const job of jobs) {
-    void fetchBatchForSize(job.size, job.batch);
-  }
+  // Dispatch the priority batch first, then drain remaining chunks sequentially to avoid starving the first paint.
+  void (async () => {
+    for (const job of jobs) {
+      await fetchBatchForSize(job.size, job.batch);
+    }
+  })();
 }
 
 function enqueuePaths(paths: readonly string[], size: number): void {
@@ -151,6 +159,16 @@ function enqueuePaths(paths: readonly string[], size: number): void {
   }
 }
 
+function findAnyCachedByPath(path: string): string | null {
+  const suffix = `:${path}`;
+  for (const [k, entry] of thumbnailCache.entries()) {
+    if (k.endsWith(suffix) && entry.status === 'ok') {
+      return entry.dataUrl;
+    }
+  }
+  return null;
+}
+
 function collectCachedThumbnails(
   paths: readonly string[],
   size: number,
@@ -161,6 +179,11 @@ function collectCachedThumbnails(
     const entry = readFromCache(makeCacheKey(path, size));
     if (entry && entry.status === 'ok') {
       result[path] = entry.dataUrl;
+    } else if (!entry) {
+      const fallback = findAnyCachedByPath(path);
+      if (fallback) {
+        result[path] = fallback;
+      }
     }
   }
   return result;

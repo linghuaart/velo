@@ -61,7 +61,12 @@ func recognize(path: String) -> String {
     let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
     do {
         try handler.perform([request])
-        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let lines = (request.results ?? []).compactMap { obs -> String? in
+            guard let top = obs.topCandidates(1).first, top.confidence >= 0.55 else {
+                return nil
+            }
+            return top.string
+        }
         return lines.joined(separator: "\n")
     } catch {
         return ""
@@ -112,7 +117,12 @@ request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
 do {
     try handler.perform([request])
-    let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    let lines = (request.results ?? []).compactMap { obs -> String? in
+        guard let top = obs.topCandidates(1).first, top.confidence >= 0.55 else {
+            return nil
+        }
+        return top.string
+    }
     if !lines.isEmpty {
         print(lines.joined(separator: "\n"))
     }
@@ -228,6 +238,54 @@ impl OcrDaemonProc {
     }
 }
 
+#[inline]
+fn is_cjk_ideograph(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+#[inline]
+fn is_japanese_kana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30FF}')
+}
+
+/// Sanitizes Apple Vision OCR output to remove filigree/ornament hallucinations
+/// (Japanese kana noise, isolated symbols/digits, and low-signal punctuation lines).
+pub fn clean_ocr_text(raw: &str) -> String {
+    let mut kept_lines = Vec::new();
+    let mut total_meaningful = 0usize;
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.chars().any(is_japanese_kana) {
+            continue;
+        }
+        let non_ws: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if non_ws.len() <= 1 {
+            continue;
+        }
+        let meaningful = non_ws
+            .iter()
+            .filter(|&&c| is_cjk_ideograph(c) || c.is_ascii_alphanumeric())
+            .count();
+        if meaningful * 2 < non_ws.len() {
+            continue;
+        }
+        total_meaningful += meaningful;
+        kept_lines.push(line);
+    }
+
+    if total_meaningful < 2 {
+        return String::new();
+    }
+    kept_lines.join("\n")
+}
+
 /// Persistent single-process macOS Vision OCR session for batch indexing.
 ///
 /// Reuses one warm Swift/Vision process across hundreds of images and scanned PDF pages
@@ -288,7 +346,7 @@ impl VisionOcrSession {
             let mut guard = self.inner.lock();
             if guard.is_none() {
                 let helper_bin =
-                    ensure_swift_helper("velo-vision-ocr-daemon-v1", OCR_DAEMON_SWIFT_SOURCE)?;
+                    ensure_swift_helper("velo-vision-ocr-daemon-v2", OCR_DAEMON_SWIFT_SOURCE)?;
                 let mut child = Command::new(helper_bin)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
@@ -344,11 +402,11 @@ impl VisionOcrSession {
             match proc.rx.recv_timeout(self.timeout) {
                 Ok(Some(line)) => match serde_json::from_str::<RawOcrLine>(line.trim()) {
                     Ok(parsed) => {
-                        let trimmed = parsed.text.trim().to_string();
-                        if trimmed.is_empty() {
+                        let cleaned = clean_ocr_text(&parsed.text);
+                        if cleaned.is_empty() {
                             None
                         } else {
-                            Some(trimmed)
+                            Some(cleaned)
                         }
                     }
                     Err(_) => {
@@ -465,7 +523,7 @@ pub fn extract_image_ocr_text_with_timeout(path: &Path, timeout: Duration) -> Re
         if !path.is_file() {
             return Ok(None);
         }
-        let Some(helper_bin) = ensure_swift_helper("velo-vision-ocr-v1", OCR_SWIFT_SOURCE) else {
+        let Some(helper_bin) = ensure_swift_helper("velo-vision-ocr-v2", OCR_SWIFT_SOURCE) else {
             return Ok(None);
         };
         let mut cmd = Command::new(helper_bin);
@@ -483,7 +541,8 @@ pub fn extract_image_ocr_text_with_timeout(path: &Path, timeout: Duration) -> Re
             );
             return Ok(None);
         }
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let text = clean_ocr_text(&raw);
         if text.is_empty() {
             Ok(None)
         } else {
@@ -921,5 +980,28 @@ mod tests {
             None
         );
         session.shutdown();
+    }
+
+    #[test]
+    fn clean_ocr_text_preserves_real_brand_and_sku_while_filtering_filigree_noise() {
+        assert_eq!(
+            clean_ocr_text("聆花珐琅\nLINGHUA ENAMEL"),
+            "聆花珐琅\nLINGHUA ENAMEL"
+        );
+        assert_eq!(
+            clean_ocr_text("款号 EN-204 报价 128元"),
+            "款号 EN-204 报价 128元"
+        );
+
+        // Isolated symbols/digits are dropped completely.
+        assert_eq!(clean_ocr_text("8"), "");
+        assert_eq!(clean_ocr_text("卍"), "");
+        assert_eq!(clean_ocr_text("●\n2\n$"), "");
+
+        // Lines containing Japanese kana noise or low CJK/ASCII ratio are stripped.
+        assert_eq!(clean_ocr_text("ラク\n紫川浆或"), "紫川浆或");
+        assert_eq!(clean_ocr_text("所氏5\n巻布打文ぎ\n2\n●\nの"), "所氏5");
+        assert_eq!(clean_ocr_text("•••***\n聆花珐琅\n---=="), "聆花珐琅");
+        assert_eq!(clean_ocr_text("ラク\n巻布打文ぎ\nの"), "");
     }
 }

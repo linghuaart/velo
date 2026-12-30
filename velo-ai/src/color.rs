@@ -9,6 +9,7 @@ use crate::types::DominantColor;
 const SAMPLE_MAX_SIDE: u32 = 96;
 const MAX_DOMINANT_COLORS: usize = 5;
 const BG_DELTA_E_THRESHOLD: f32 = 15.0;
+const STUDIO_BG_DELTA_E_THRESHOLD: f32 = 19.0;
 const MERGE_DELTA_E_THRESHOLD: f32 = 14.0;
 const MIN_FOREGROUND_RATIO: f32 = 0.02;
 
@@ -197,8 +198,8 @@ pub fn extract_dominant_colors_from_image(img: &DynamicImage) -> Vec<DominantCol
             let dx = sx as f32 - cx;
             let dy = sy as f32 - cy;
             let norm_dist = (dx * dx + dy * dy).sqrt() / max_dist;
-            // Gentle radial preference: center 1.35x -> corners 0.65x
-            let spatial_weight = 1.35 - 0.70 * norm_dist;
+            // Stronger radial preference: center 1.65x -> corners 0.55x (clamped >= 0.45)
+            let spatial_weight = (1.65 - 1.10 * norm_dist).max(0.45);
 
             samples.push(SamplePixel {
                 r: px[0],
@@ -270,9 +271,11 @@ fn detect_border_backgrounds(samples: &[SamplePixel]) -> Vec<(f32, f32, f32)> {
     for (cnt, lab) in ranked.into_iter().take(2) {
         let share = cnt as f32 / border_count as f32;
         let chroma = (lab.1 * lab.1 + lab.2 * lab.2).sqrt();
-        // Low-chroma studio backdrops (white/grey/black) trigger at 28% border share;
-        // colored sweep backdrops require a stronger 45% border share.
-        let is_bg = (chroma < 18.0 && share >= 0.28) || share >= 0.45;
+        // Dark navy/charcoal velvet trays and bright white studio backdrops tolerate slightly
+        // higher chroma (up to 24) and lower border share (24%).
+        let is_bg = (chroma < 24.0 && (lab.0 <= 36.0 || lab.0 >= 85.0) && share >= 0.24)
+            || (chroma < 18.0 && share >= 0.28)
+            || share >= 0.45;
         if is_bg {
             bg.push(lab);
         }
@@ -289,16 +292,21 @@ fn build_weighted_palette(
     let total_count = samples.len();
 
     for s in samples {
-        let is_bg = bg_colors
-            .iter()
-            .any(|&bg| delta_e_lab((s.l, s.a, s.b_lab), bg) <= BG_DELTA_E_THRESHOLD);
+        let is_bg = bg_colors.iter().any(|&bg| {
+            let thresh = if bg.0 <= 36.0 || bg.0 >= 85.0 {
+                STUDIO_BG_DELTA_E_THRESHOLD
+            } else {
+                BG_DELTA_E_THRESHOLD
+            };
+            delta_e_lab((s.l, s.a, s.b_lab), bg) <= thresh
+        });
         if is_bg {
             continue;
         }
         fg_count += 1;
 
         let chroma = (s.a * s.a + s.b_lab * s.b_lab).sqrt();
-        let chroma_boost = 1.0 + (chroma / 55.0).min(1.6);
+        let chroma_boost = 1.0 + (chroma / 36.0).min(2.4);
         let w = (s.spatial_weight * chroma_boost) as f64;
 
         let key = lab_bin_key(s.l, s.a, s.b_lab);
@@ -444,6 +452,47 @@ mod tests {
         let colors = extract_dominant_colors_from_image(&DynamicImage::ImageRgba8(img));
         assert!(!colors.is_empty());
         assert!(matches_color_filter(&colors[..1], "#1F7A52", 10.0).is_some());
+    }
+
+    #[test]
+    fn suppresses_dark_navy_velvet_tray_for_enamel_brooch() {
+        // Textured dark navy/charcoal velvet tray (#262E3D / #2F3D54) occupying ~80%+ of pixels
+        // with a small peacock-blue enamel brooch + gilded rim centered on the tray.
+        let mut img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(200, 200, Rgba([0x26, 0x2E, 0x3D, 255]));
+        for y in 0..200 {
+            for x in 0..200 {
+                if (x + y) % 3 == 0 {
+                    img.put_pixel(x, y, Rgba([0x2F, 0x3D, 0x54, 255]));
+                }
+            }
+        }
+        for y in 80..120 {
+            for x in 80..120 {
+                img.put_pixel(x, y, Rgba([0x1A, 0x7F, 0x8E, 255]));
+            }
+        }
+        for y in 90..110 {
+            for x in 120..140 {
+                img.put_pixel(x, y, Rgba([0xD4, 0xA4, 0x38, 255]));
+            }
+        }
+
+        let colors = extract_dominant_colors_from_image(&DynamicImage::ImageRgba8(img));
+        assert!(!colors.is_empty());
+        assert!(
+            matches_color_filter(&colors[..1], "#1A7F8E", 10.0).is_some(),
+            "expected peacock blue brooch as top color over navy velvet tray, got: {colors:?}"
+        );
+        assert!(
+            matches_color_filter(&colors, "#D4A438", 12.0).is_some(),
+            "expected gilded gold rim in palette, got: {colors:?}"
+        );
+        assert!(
+            matches_color_filter(&colors[..1], "#262E3D", 14.0).is_none()
+                && matches_color_filter(&colors[..1], "#2F3D54", 14.0).is_none(),
+            "dark navy velvet tray should be suppressed, got: {colors:?}"
+        );
     }
 
     #[test]
