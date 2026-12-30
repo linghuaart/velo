@@ -530,6 +530,98 @@ describe('AiWorkbenchShell 4 visual view modes & split-pane inspector', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('ai-inspector-pane')).not.toBeInTheDocument();
   });
+
+  it('switches from clusters/map back to grid when selecting a color swatch, and never steals pointer capture on map node click', async () => {
+    const handlers = createBaseHandlers();
+    const { container } = render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={null}
+        browseResponse={sampleBrowseResponse}
+        insights={sampleInsights}
+        clustersResponse={sampleClusters}
+        visualMapResponse={sampleMap}
+        isSearching={false}
+        {...handlers}
+      />,
+    );
+
+    // 1. Switch to 2D map and verify clicking a map node does NOT capture pointer on stage
+    fireEvent.click(screen.getByRole('tab', { name: '语义星图 (2D)' }));
+    const stage = container.querySelector('.velo-ai-map-stage') as HTMLDivElement;
+    const node = container.querySelector('.velo-ai-map-node') as SVGGElement;
+    expect(stage).toBeTruthy();
+    expect(node).toBeTruthy();
+
+    const captureSpy = vi.fn();
+    stage.setPointerCapture = captureSpy;
+    const makePointerEvent = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      init: { button?: number; pointerId: number; clientX: number; clientY: number },
+    ) => {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: init.button ?? 0,
+        clientX: init.clientX,
+        clientY: init.clientY,
+      });
+      Object.defineProperty(ev, 'pointerId', { value: init.pointerId });
+      return ev;
+    };
+
+    fireEvent(
+      node,
+      makePointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 100, clientY: 100 }),
+    );
+    expect(captureSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(node);
+    expect(screen.getByTestId('ai-inspector-pane')).toBeInTheDocument();
+    fireEvent.doubleClick(node);
+    expect(handlers.onOpenHit).toHaveBeenCalledWith(
+      expect.objectContaining({ path: sampleHits[0].path }),
+    );
+
+    // Dragging empty background past 3px DOES capture pointer for panning
+    fireEvent(
+      stage,
+      makePointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 50, clientY: 50 }),
+    );
+    expect(captureSpy).not.toHaveBeenCalled();
+    fireEvent(
+      stage,
+      makePointerEvent('pointermove', { pointerId: 2, clientX: 80, clientY: 70 }),
+    );
+    expect(captureSpy).toHaveBeenCalledWith(2);
+    fireEvent(
+      stage,
+      makePointerEvent('pointerup', { pointerId: 2, clientX: 80, clientY: 70 }),
+    );
+
+    // 2. Selecting a color swatch from Inspector while in map mode switches to grid & triggers browse
+    handlers.onBrowseAssets.mockClear();
+    fireEvent.click(screen.getByLabelText('按颜色 #1A7F8E 搜索同色系'));
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-results-grid')).toBeInTheDocument();
+      expect(handlers.onBrowseAssets).toHaveBeenCalledWith(
+        expect.objectContaining({ color_hex: '#1A7F8E' }),
+      );
+    });
+
+    // 3. Switch to clusters mode and click color cloud bubble -> switches to grid & triggers browse
+    fireEvent.click(screen.getByRole('tab', { name: '相似款聚类' }));
+    expect(screen.getByText('孔雀蓝发簪系列')).toBeInTheDocument();
+    handlers.onBrowseAssets.mockClear();
+    fireEvent.click(screen.getByLabelText('按主色鎏金色筛选（14 项）'));
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-results-grid')).toBeInTheDocument();
+      expect(handlers.onBrowseAssets).toHaveBeenCalledWith(
+        expect.objectContaining({ color_hex: '#D4A438' }),
+      );
+    });
+  });
 });
 
 describe('useAiModule visual studio IPC wiring & lazy default-OFF guard', () => {

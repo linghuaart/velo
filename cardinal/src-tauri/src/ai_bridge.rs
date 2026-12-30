@@ -997,8 +997,13 @@ impl VeloIndexWorkSink {
                         match embedder.embed_image_bytes(&bytes, mime) {
                             Ok(v) => Some(v),
                             Err(primary_err) => {
-                                // Only try `sips` transcode if pure-Rust image decode itself failed.
-                                if let Some(jpeg) = transcode_image_to_jpeg_via_sips(&df.path) {
+                                // Only try `sips` transcode if pure-Rust image decode itself failed
+                                // (never re-run on HTTP/runtime errors from llama-server).
+                                let is_decode_failure =
+                                    format!("{primary_err:#}").contains("failed to decode image");
+                                if is_decode_failure
+                                    && let Some(jpeg) = transcode_image_to_jpeg_via_sips(&df.path)
+                                {
                                     if dominant_colors.is_empty()
                                         && let Ok(colors) =
                                             extract_dominant_colors_from_bytes(&jpeg)
@@ -2357,7 +2362,11 @@ mod tests {
 
     #[test]
     fn failed_sink_records_full_error_chain_and_resets_cleanly() {
-        struct NestedFailingEmbedder;
+        use std::sync::atomic::AtomicUsize;
+
+        struct NestedFailingEmbedder {
+            image_calls: AtomicUsize,
+        }
         impl EmbedderBackend for NestedFailingEmbedder {
             fn embed_text_query(&self, _: &str) -> AnyResult<Vec<f32>> {
                 Err(anyhow!("root cause"))
@@ -2369,6 +2378,7 @@ mod tests {
                 Err(anyhow!("root text cause")).context("outer doc wrapper")
             }
             fn embed_image_bytes(&self, _: &[u8], _: &str) -> AnyResult<Vec<f32>> {
+                self.image_calls.fetch_add(1, Ordering::Relaxed);
                 Err(anyhow!("llama-server HTTP 500: tokenize error"))
                     .context("multimodal request failed")
             }
@@ -2424,7 +2434,15 @@ mod tests {
             state,
         };
 
-        assert!(sink.process_item(&path_str, &NestedFailingEmbedder).is_err());
+        let embedder = NestedFailingEmbedder {
+            image_calls: AtomicUsize::new(0),
+        };
+        assert!(sink.process_item(&path_str, &embedder).is_err());
+        assert_eq!(
+            embedder.image_calls.load(Ordering::Relaxed),
+            1,
+            "HTTP/runtime errors must not trigger a redundant sips transcode + second embed"
+        );
         let failures = store.list_recent_failures(5).unwrap();
         assert_eq!(failures.len(), 1);
         assert!(

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AI_MODALITY_LABELS, type AiSearchHit } from '../types/ai';
 import {
   AI_MODALITY_COLORS,
@@ -380,12 +380,16 @@ export function AiVisualMapView({
   } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const dragRef = useRef<{
+    pointerId: number;
     startX: number;
     startY: number;
     originX: number;
     originY: number;
     moved: boolean;
+    captured: boolean;
   } | null>(null);
 
   const points = data?.points ?? [];
@@ -456,46 +460,80 @@ export function AiVisualMapView({
       .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [edges, coordByPath]);
 
+  const clampPan = useCallback((x: number, y: number, currentZoom: number) => {
+    const maxX = Math.max(VIEW_WIDTH * 0.65, (VIEW_WIDTH * currentZoom) / 2);
+    const maxY = Math.max(VIEW_HEIGHT * 0.65, (VIEW_HEIGHT * currentZoom) / 2);
+    return {
+      x: Math.min(maxX, Math.max(-maxX, x)),
+      y: Math.min(maxY, Math.max(-maxY, y)),
+    };
+  }, []);
+
   const handleResetView = useCallback(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, []);
 
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.15 : 0.87;
-    setZoom((prev) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev * factor)));
-  }, []);
+  // Attach non-passive wheel listener so preventDefault() works cleanly in WebKit/Chromium.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 0.87;
+      setZoom((prev) => {
+        const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev * factor));
+        setPan((p) => clampPan(p.x, p.y, next));
+        return next;
+      });
+    };
+    stage.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onNativeWheel);
+  }, [clampPan]);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
-      if ((e.target as HTMLElement).closest('button')) return;
+      // Never capture or pan when pressing interactive controls or SVG map nodes,
+      // otherwise pointer capture retargets pointerup/click away from the node in WKWebView.
+      if (e.target instanceof Element && e.target.closest('button, .velo-ai-map-node')) {
+        return;
+      }
       dragRef.current = {
+        pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
         originX: pan.x,
         originY: pan.y,
         moved: false,
+        captured: false,
       };
-      e.currentTarget.setPointerCapture?.(e.pointerId);
     },
     [pan.x, pan.y],
   );
 
-  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (!drag.moved && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) {
+        return;
+      }
       drag.moved = true;
-    }
-    setPan({ x: drag.originX + dx, y: drag.originY + dy });
-  }, []);
+      if (!drag.captured) {
+        drag.captured = true;
+        e.currentTarget.setPointerCapture?.(drag.pointerId);
+      }
+      setPan(clampPan(drag.originX + dx, drag.originY + dy, zoomRef.current));
+    },
+    [clampPan],
+  );
 
   const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current && e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+    const drag = dragRef.current;
+    if (drag?.captured && e.currentTarget.hasPointerCapture?.(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     dragRef.current = null;
@@ -623,7 +661,6 @@ export function AiVisualMapView({
       <div
         ref={stageRef}
         className="velo-ai-map-stage"
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

@@ -771,6 +771,9 @@ export function AiWorkbenchShell({
           : null;
     setSelectedColor(nextColor);
     setBrowseOffset(0);
+    if (nextColor && (viewMode === 'clusters' || viewMode === 'map')) {
+      setViewMode('grid');
+    }
     if (isSearchMode) {
       triggerSearch({
         color_hex: nextColor,
