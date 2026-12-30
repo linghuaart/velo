@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -219,10 +221,36 @@ fn sync_annotation_fts_only_tx(
     Ok(())
 }
 
+/// Cached read-side derived snapshots owned by an `IndexStore` instance.
+/// Automatically cleared on every write via `bump_write_gen()` and validated
+/// against `cache_generation()` (local monotonic counter + SQLite `data_version`).
+#[derive(Default)]
+pub(crate) struct StoreReadCache {
+    pub(crate) generation: Option<(u64, i64)>,
+    pub(crate) annotations: Option<Arc<HashMap<String, FileAnnotation>>>,
+}
+
+impl StoreReadCache {
+    pub(crate) fn clear(&mut self) {
+        self.generation = None;
+        self.annotations = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn ensure_generation(&mut self, generation: (u64, i64)) {
+        if self.generation != Some(generation) {
+            self.clear();
+            self.generation = Some(generation);
+        }
+    }
+}
+
 /// Thread-safe single-file SQLite + FTS5 + fp16 vector index.
 pub struct IndexStore {
     conn: Mutex<Connection>,
     db_path: Option<PathBuf>,
+    write_gen: AtomicU64,
+    pub(crate) read_cache: Mutex<StoreReadCache>,
 }
 
 impl IndexStore {
@@ -241,6 +269,8 @@ impl IndexStore {
         let store = Self {
             conn: Mutex::new(conn),
             db_path: Some(path),
+            write_gen: AtomicU64::new(1),
+            read_cache: Mutex::new(StoreReadCache::default()),
         };
         store.init_pragmas_and_schema(true)?;
         Ok(store)
@@ -252,6 +282,8 @@ impl IndexStore {
         let store = Self {
             conn: Mutex::new(conn),
             db_path: None,
+            write_gen: AtomicU64::new(1),
+            read_cache: Mutex::new(StoreReadCache::default()),
         };
         store.init_pragmas_and_schema(false)?;
         Ok(store)
@@ -261,6 +293,44 @@ impl IndexStore {
         self.db_path.as_deref()
     }
 
+    /// Returns `(local_write_gen, sqlite_data_version)` as an exact cache invalidation token.
+    /// Any write through this `IndexStore` bumps `local_write_gen`; any external writer
+    /// mutating the same SQLite file bumps `sqlite_data_version`.
+    pub fn cache_generation(&self) -> (u64, i64) {
+        let local = self.write_gen.load(Ordering::Acquire);
+        let data_version = self
+            .conn
+            .lock()
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0);
+        (local, data_version)
+    }
+
+    #[inline]
+    fn bump_write_gen(&self) {
+        self.write_gen.fetch_add(1, Ordering::Release);
+        self.read_cache.lock().clear();
+    }
+
+    /// Returns a generation-validated, cached `Arc` of all file annotations.
+    #[allow(dead_code)]
+    pub(crate) fn load_annotations_cached(&self) -> Result<Arc<HashMap<String, FileAnnotation>>> {
+        let generation = self.cache_generation();
+        {
+            let mut cache = self.read_cache.lock();
+            cache.ensure_generation(generation);
+            if let Some(ref map) = cache.annotations {
+                return Ok(Arc::clone(map));
+            }
+        }
+        let map = Arc::new(self.load_annotations_map()?);
+        let mut cache = self.read_cache.lock();
+        if cache.generation == Some(generation) {
+            cache.annotations = Some(Arc::clone(&map));
+        }
+        Ok(map)
+    }
+
     fn init_pragmas_and_schema(&self, enable_wal: bool) -> Result<()> {
         let conn = self.conn.lock();
         if enable_wal {
@@ -268,6 +338,8 @@ impl IndexStore {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "mmap_size", 268_435_456_i64)?;
         }
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -65_536_i64)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
 
@@ -298,6 +370,7 @@ impl IndexStore {
             CREATE INDEX IF NOT EXISTS idx_files_folder_root ON files(folder_root);
             CREATE INDEX IF NOT EXISTS idx_files_state ON files(state);
             CREATE INDEX IF NOT EXISTS idx_files_modality ON files(modality);
+            CREATE INDEX IF NOT EXISTS idx_files_state_mtime ON files(state, mtime DESC, path ASC);
 
             CREATE TABLE IF NOT EXISTS segments (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -312,6 +385,7 @@ impl IndexStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_segments_file_id ON segments(file_id);
+            CREATE INDEX IF NOT EXISTS idx_segments_file_kind_id ON segments(file_id, segment_kind, id);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
                 segment_id UNINDEXED,
@@ -378,6 +452,28 @@ impl IndexStore {
         Ok(())
     }
 
+    /// Loads `(mtime, size, state)` for every file in a single query for O(N) incremental sync checks.
+    pub fn load_file_state_map(&self) -> Result<HashMap<String, (i64, u64, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("SELECT path, mtime, size, state FROM files")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?.max(0) as u64,
+                    r.get::<_, String>(3)?,
+                ),
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (path, state) = row?;
+            map.insert(path, state);
+        }
+        Ok(map)
+    }
+
     /// Returns `true` if `path` is missing from the index, pending, or its `mtime`/`size` changed.
     ///
     /// Files recorded as `state = 'failed'` with unchanged `(mtime, size)` return `false` so
@@ -385,12 +481,10 @@ impl IndexStore {
     /// files. Explicit `reset_failed_files()` (sets `state = 'pending'`) or `force_reindex` re-runs them.
     pub fn needs_reindex(&self, path: &str, mtime: i64, size: u64) -> Result<bool> {
         let conn = self.conn.lock();
-        let row: Option<(i64, i64, String)> = conn
-            .query_row(
-                "SELECT mtime, size, state FROM files WHERE path = ?1",
-                params![path],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+        let mut stmt =
+            conn.prepare_cached("SELECT mtime, size, state FROM files WHERE path = ?1")?;
+        let row: Option<(i64, i64, String)> = stmt
+            .query_row(params![path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
         match row {
             Some((old_mtime, old_size, state)) => {
@@ -409,99 +503,120 @@ impl IndexStore {
         file: &FileUpsert,
         segments: &[SegmentInput],
     ) -> Result<i64> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let now = now_unix_secs();
-        let colors_json = if file.dominant_colors.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&file.dominant_colors)?)
-        };
+        let file_id = {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let now = now_unix_secs();
+            let colors_json = if file.dominant_colors.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&file.dominant_colors)?)
+            };
 
-        tx.execute(
-            "
-            INSERT INTO files (
-                path, filename, folder_root, modality, mtime, size, content_hash,
-                state, error_detail, colors_json, width, height, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'indexed', NULL, ?8, ?9, ?10, ?11)
-            ON CONFLICT(path) DO UPDATE SET
-                filename = excluded.filename,
-                folder_root = excluded.folder_root,
-                modality = excluded.modality,
-                mtime = excluded.mtime,
-                size = excluded.size,
-                content_hash = excluded.content_hash,
-                state = 'indexed',
-                error_detail = NULL,
-                colors_json = excluded.colors_json,
-                width = excluded.width,
-                height = excluded.height,
-                updated_at = excluded.updated_at
-            ",
-            params![
-                file.path,
-                file.filename,
-                file.folder_root,
-                file.modality.as_str(),
-                file.mtime,
-                file.size as i64,
-                file.content_hash,
-                colors_json,
-                file.width.map(|v| v as i64),
-                file.height.map(|v| v as i64),
-                now,
-            ],
-        )?;
+            let file_id: i64 = {
+                let mut upsert_stmt = tx.prepare_cached(
+                    "
+                    INSERT INTO files (
+                        path, filename, folder_root, modality, mtime, size, content_hash,
+                        state, error_detail, colors_json, width, height, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'indexed', NULL, ?8, ?9, ?10, ?11)
+                    ON CONFLICT(path) DO UPDATE SET
+                        filename = excluded.filename,
+                        folder_root = excluded.folder_root,
+                        modality = excluded.modality,
+                        mtime = excluded.mtime,
+                        size = excluded.size,
+                        content_hash = excluded.content_hash,
+                        state = 'indexed',
+                        error_detail = NULL,
+                        colors_json = excluded.colors_json,
+                        width = excluded.width,
+                        height = excluded.height,
+                        updated_at = excluded.updated_at
+                    RETURNING id
+                    ",
+                )?;
+                upsert_stmt.query_row(
+                    params![
+                        file.path,
+                        file.filename,
+                        file.folder_root,
+                        file.modality.as_str(),
+                        file.mtime,
+                        file.size as i64,
+                        file.content_hash,
+                        colors_json,
+                        file.width.map(|v| v as i64),
+                        file.height.map(|v| v as i64),
+                        now,
+                    ],
+                    |r| r.get(0),
+                )?
+            };
 
-        let file_id: i64 = tx.query_row(
-            "SELECT id FROM files WHERE path = ?1",
-            params![file.path],
-            |r| r.get(0),
-        )?;
-
-        tx.execute("DELETE FROM segments_fts WHERE file_id = ?1", params![file_id])?;
-        tx.execute("DELETE FROM segments WHERE file_id = ?1", params![file_id])?;
-
-        let filename_tok = tokenize_for_fts(&file.filename);
-        {
-            let mut seg_stmt = tx.prepare(
-                "INSERT INTO segments (
-                    file_id, segment_kind, modality, loc, loc_end, excerpt, ocr_text, vec
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
-            let mut fts_stmt = tx.prepare(
-                "INSERT INTO segments_fts (
-                    segment_id, file_id, filename_tok, body_tok, ocr_tok
-                ) VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-
-            for seg in segments {
-                let vec_blob = seg.vec.as_deref().map(encode_vec_f16);
-                seg_stmt.execute(params![
-                    file_id,
-                    seg.segment_kind,
-                    seg.modality.as_str(),
-                    seg.loc,
-                    seg.loc_end,
-                    seg.excerpt,
-                    seg.ocr_text,
-                    vec_blob,
-                ])?;
-                let seg_id = tx.last_insert_rowid();
-
-                let body_src = seg
-                    .body_text
-                    .as_deref()
-                    .or(seg.excerpt.as_deref())
-                    .unwrap_or("");
-                let body_tok = tokenize_for_fts(body_src);
-                let ocr_tok = seg.ocr_text.as_deref().map(tokenize_for_fts).unwrap_or_default();
-
-                fts_stmt.execute(params![seg_id, file_id, filename_tok, body_tok, ocr_tok])?;
+            {
+                let mut del_fts =
+                    tx.prepare_cached("DELETE FROM segments_fts WHERE file_id = ?1")?;
+                del_fts.execute(params![file_id])?;
+                let mut del_segs = tx.prepare_cached("DELETE FROM segments WHERE file_id = ?1")?;
+                del_segs.execute(params![file_id])?;
             }
-        }
 
-        tx.commit()?;
+            let filename_tok = tokenize_for_fts(&file.filename);
+            {
+                let mut seg_stmt = tx.prepare_cached(
+                    "INSERT INTO segments (
+                        file_id, segment_kind, modality, loc, loc_end, excerpt, ocr_text, vec
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?;
+                let mut fts_stmt = tx.prepare_cached(
+                    "INSERT INTO segments_fts (
+                        segment_id, file_id, filename_tok, body_tok, ocr_tok
+                    ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                let mut vec_buf: Vec<u8> = Vec::new();
+
+                for seg in segments {
+                    let vec_blob = seg.vec.as_deref().map(|v| {
+                        vec_buf.clear();
+                        vec_buf.reserve(v.len() * 2);
+                        for &x in v {
+                            vec_buf.extend_from_slice(&f16::from_f32(x).to_le_bytes());
+                        }
+                        vec_buf.as_slice()
+                    });
+                    seg_stmt.execute(params![
+                        file_id,
+                        seg.segment_kind,
+                        seg.modality.as_str(),
+                        seg.loc,
+                        seg.loc_end,
+                        seg.excerpt,
+                        seg.ocr_text,
+                        vec_blob,
+                    ])?;
+                    let seg_id = tx.last_insert_rowid();
+
+                    let body_src = seg
+                        .body_text
+                        .as_deref()
+                        .or(seg.excerpt.as_deref())
+                        .unwrap_or("");
+                    let body_tok = tokenize_for_fts(body_src);
+                    let ocr_tok = seg
+                        .ocr_text
+                        .as_deref()
+                        .map(tokenize_for_fts)
+                        .unwrap_or_default();
+
+                    fts_stmt.execute(params![seg_id, file_id, filename_tok, body_tok, ocr_tok])?;
+                }
+            }
+
+            tx.commit()?;
+            file_id
+        };
+        self.bump_write_gen();
         Ok(file_id)
     }
 
@@ -520,24 +635,26 @@ impl IndexStore {
             .and_then(|n| n.to_str())
             .unwrap_or(path);
         let now = now_unix_secs();
-        let conn = self.conn.lock();
-        conn.execute(
-            "
-            INSERT INTO files (
-                path, filename, folder_root, modality, mtime, size,
-                state, error_detail, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8)
-            ON CONFLICT(path) DO UPDATE SET
-                filename = excluded.filename,
-                folder_root = excluded.folder_root,
-                modality = excluded.modality,
-                mtime = excluded.mtime,
-                size = excluded.size,
-                state = 'failed',
-                error_detail = excluded.error_detail,
-                updated_at = excluded.updated_at
-            ",
-            params![
+        {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare_cached(
+                "
+                INSERT INTO files (
+                    path, filename, folder_root, modality, mtime, size,
+                    state, error_detail, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8)
+                ON CONFLICT(path) DO UPDATE SET
+                    filename = excluded.filename,
+                    folder_root = excluded.folder_root,
+                    modality = excluded.modality,
+                    mtime = excluded.mtime,
+                    size = excluded.size,
+                    state = 'failed',
+                    error_detail = excluded.error_detail,
+                    updated_at = excluded.updated_at
+                ",
+            )?;
+            stmt.execute(params![
                 path,
                 filename,
                 folder_root,
@@ -546,8 +663,9 @@ impl IndexStore {
                 size as i64,
                 error_detail,
                 now
-            ],
-        )?;
+            ])?;
+        }
+        self.bump_write_gen();
         Ok(())
     }
 
@@ -565,41 +683,64 @@ impl IndexStore {
             .and_then(|n| n.to_str())
             .unwrap_or(path);
         let now = now_unix_secs();
-        let conn = self.conn.lock();
-        conn.execute(
-            "
-            INSERT INTO files (
-                path, filename, folder_root, modality, mtime, size,
-                state, error_detail, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', NULL, ?7)
-            ON CONFLICT(path) DO UPDATE SET
-                state = CASE WHEN files.mtime != excluded.mtime OR files.size != excluded.size
-                             THEN 'pending' ELSE files.state END,
-                mtime = excluded.mtime,
-                size = excluded.size,
-                folder_root = excluded.folder_root,
-                updated_at = excluded.updated_at
-            ",
-            params![path, filename, folder_root, modality.as_str(), mtime, size as i64, now],
-        )?;
+        {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare_cached(
+                "
+                INSERT INTO files (
+                    path, filename, folder_root, modality, mtime, size,
+                    state, error_detail, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', NULL, ?7)
+                ON CONFLICT(path) DO UPDATE SET
+                    state = CASE WHEN files.mtime != excluded.mtime OR files.size != excluded.size
+                                 THEN 'pending' ELSE files.state END,
+                    mtime = excluded.mtime,
+                    size = excluded.size,
+                    folder_root = excluded.folder_root,
+                    updated_at = excluded.updated_at
+                ",
+            )?;
+            stmt.execute(params![
+                path,
+                filename,
+                folder_root,
+                modality.as_str(),
+                mtime,
+                size as i64,
+                now
+            ])?;
+        }
+        self.bump_write_gen();
         Ok(())
     }
 
     /// Deletes a single file and its segments + FTS rows. Returns `true` if a row was removed.
     pub fn delete_file(&self, path: &str) -> Result<bool> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let file_id: Option<i64> = tx
-            .query_row("SELECT id FROM files WHERE path = ?1", params![path], |r| r.get(0))
-            .optional()?;
-        if let Some(fid) = file_id {
-            tx.execute("DELETE FROM segments_fts WHERE file_id = ?1", params![fid])?;
-            tx.execute("DELETE FROM files WHERE id = ?1", params![fid])?;
-            tx.commit()?;
-            Ok(true)
-        } else {
-            Ok(false)
+        let removed = {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let file_id: Option<i64> = {
+                let mut stmt = tx.prepare_cached("SELECT id FROM files WHERE path = ?1")?;
+                stmt.query_row(params![path], |r| r.get(0)).optional()?
+            };
+            if let Some(fid) = file_id {
+                {
+                    let mut del_fts =
+                        tx.prepare_cached("DELETE FROM segments_fts WHERE file_id = ?1")?;
+                    del_fts.execute(params![fid])?;
+                    let mut del_file = tx.prepare_cached("DELETE FROM files WHERE id = ?1")?;
+                    del_file.execute(params![fid])?;
+                }
+                tx.commit()?;
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.bump_write_gen();
         }
+        Ok(removed)
     }
 
     /// Removes indexed records under any of `roots` whose paths no longer exist on disk.
@@ -607,47 +748,58 @@ impl IndexStore {
         if roots.is_empty() {
             return Ok(0);
         }
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let mut candidates: Vec<(i64, String)> = Vec::new();
-        {
-            let mut stmt = tx.prepare("SELECT id, path FROM files")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows {
-                let (id, path) = row?;
-                if crate::path_is_under_any_folder(&path, roots) && !Path::new(&path).exists() {
-                    candidates.push((id, path));
+        let count = {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let mut candidates: Vec<(i64, String)> = Vec::new();
+            {
+                let mut stmt = tx.prepare_cached("SELECT id, path FROM files")?;
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+                for row in rows {
+                    let (id, path) = row?;
+                    if crate::path_is_under_any_folder(&path, roots) && !Path::new(&path).exists() {
+                        candidates.push((id, path));
+                    }
                 }
             }
-        }
 
-        let count = candidates.len();
-        if count > 0 {
-            let mut del_fts = tx.prepare("DELETE FROM segments_fts WHERE file_id = ?1")?;
-            let mut del_file = tx.prepare("DELETE FROM files WHERE id = ?1")?;
-            for (id, _) in candidates {
-                del_fts.execute(params![id])?;
-                del_file.execute(params![id])?;
+            let count = candidates.len();
+            if count > 0 {
+                let mut del_fts =
+                    tx.prepare_cached("DELETE FROM segments_fts WHERE file_id = ?1")?;
+                let mut del_file = tx.prepare_cached("DELETE FROM files WHERE id = ?1")?;
+                for (id, _) in candidates {
+                    del_fts.execute(params![id])?;
+                    del_file.execute(params![id])?;
+                }
             }
+            tx.commit()?;
+            count
+        };
+        if count > 0 {
+            self.bump_write_gen();
         }
-        tx.commit()?;
         Ok(count)
     }
 
     /// Returns all stored segment vectors for a given file path (decoded to `f32`).
     pub fn get_file_vectors(&self, path: &str) -> Result<Vec<Vec<f32>>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT s.vec
              FROM segments s
              JOIN files f ON f.id = s.file_id
              WHERE f.path = ?1 AND s.vec IS NOT NULL AND length(s.vec) > 0
              ORDER BY s.id ASC",
         )?;
-        let rows = stmt.query_map(params![path], |r| r.get::<_, Vec<u8>>(0))?;
+        let rows = stmt.query_map(params![path], |r| {
+            let blob = r.get_ref(0)?.as_blob()?;
+            Ok(decode_vec_f16_to_f32(blob))
+        })?;
         let mut vecs = Vec::new();
         for row in rows {
-            vecs.push(decode_vec_f16_to_f32(&row?));
+            vecs.push(row?);
         }
         Ok(vecs)
     }
@@ -655,7 +807,7 @@ impl IndexStore {
     /// Loads all indexed segment vectors into a contiguous `Vec<f16>` matrix of stride `EMBEDDING_DIM`.
     pub fn load_all_segment_vectors(&self) -> Result<(Vec<f16>, Vec<SegmentMeta>, usize)> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.file_id, f.path, f.filename, f.folder_root, s.modality,
                     s.loc, s.loc_end, s.excerpt, s.ocr_text, s.vec,
                     f.mtime, f.size, f.width, f.height, f.colors_json
@@ -668,8 +820,9 @@ impl IndexStore {
         let mut matrix: Vec<f16> = Vec::new();
         let mut metas: Vec<SegmentMeta> = Vec::new();
 
-        let rows = stmt.query_map([], |r| {
-            let blob: Vec<u8> = r.get(10)?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let blob = r.get_ref(10)?.as_blob()?;
             let ocr_text: Option<String> = r.get(9)?;
             let colors_json: Option<String> = r.get(15)?;
             let width: Option<i64> = r.get(13)?;
@@ -691,20 +844,14 @@ impl IndexStore {
                 height: height.map(|v| v.max(0) as u32),
                 dominant_colors: parse_colors(colors_json.as_deref()),
             };
-            Ok((blob, meta))
-        })?;
-
-        for row in rows {
-            let (blob, meta) = row?;
-            let decoded = decode_vec_f16(&blob);
-            if decoded.len() == EMBEDDING_DIM {
-                matrix.extend_from_slice(&decoded);
-            } else {
-                // Normalize shorter/longer vectors cleanly into fixed row stride.
-                let mut padded = vec![f16::ZERO; EMBEDDING_DIM];
-                let copy_len = decoded.len().min(EMBEDDING_DIM);
-                padded[..copy_len].copy_from_slice(&decoded[..copy_len]);
-                matrix.extend_from_slice(&padded);
+            let count = (blob.len() / 2).min(EMBEDDING_DIM);
+            let start = matrix.len();
+            matrix.reserve(EMBEDDING_DIM);
+            for chunk in blob[..count * 2].chunks_exact(2) {
+                matrix.push(f16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            if count < EMBEDDING_DIM {
+                matrix.resize(start + EMBEDDING_DIM, f16::ZERO);
             }
             metas.push(meta);
         }
@@ -719,7 +866,7 @@ impl IndexStore {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.file_id, f.path, f.filename, f.folder_root, s.modality,
                     s.loc, s.loc_end, s.excerpt, s.ocr_text,
                     bm25(segments_fts, 0.0, 0.0, 3.0, 1.5, 2.0) AS rank,
@@ -762,21 +909,36 @@ impl IndexStore {
         }
 
         // Also search dedicated user annotation FTS table (`tags` + `note`).
-        let mut ann_stmt = conn.prepare(
-            "SELECT COALESCE((SELECT s.id FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1), 0) AS seg_id,
-                    f.id, f.path, f.filename, f.folder_root, f.modality,
-                    (SELECT s.loc FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1),
-                    (SELECT s.loc_end FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1),
-                    COALESCE(a.note, (SELECT s.excerpt FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1)),
-                    (SELECT s.ocr_text FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1),
-                    bm25(file_annotations_fts, 0.0, 2.5) AS rank,
-                    f.mtime, f.size, f.width, f.height, f.colors_json
-             FROM file_annotations_fts
-             JOIN files f ON f.path = file_annotations_fts.path
-             LEFT JOIN file_annotations a ON a.path = f.path
-             WHERE file_annotations_fts MATCH ?1 AND f.state = 'indexed'
-             ORDER BY rank ASC
-             LIMIT ?2",
+        // Resolve the first segment per matched file in one grouped join instead of 5 correlated subqueries.
+        let mut ann_stmt = conn.prepare_cached(
+            "WITH matched AS (
+                SELECT f.id AS file_id, f.path, f.filename, f.folder_root, f.modality,
+                       f.mtime, f.size, f.width, f.height, f.colors_json,
+                       bm25(file_annotations_fts, 0.0, 2.5) AS rank
+                FROM file_annotations_fts
+                JOIN files f ON f.path = file_annotations_fts.path
+                WHERE file_annotations_fts MATCH ?1 AND f.state = 'indexed'
+                ORDER BY rank ASC
+                LIMIT ?2
+            ),
+            first_seg AS (
+                SELECT s.file_id, MIN(s.id) AS min_id
+                FROM segments s
+                JOIN matched m ON m.file_id = s.file_id
+                GROUP BY s.file_id
+            )
+            SELECT COALESCE(s.id, 0) AS seg_id,
+                   m.file_id, m.path, m.filename, m.folder_root, m.modality,
+                   s.loc, s.loc_end,
+                   COALESCE(a.note, s.excerpt),
+                   s.ocr_text,
+                   m.rank,
+                   m.mtime, m.size, m.width, m.height, m.colors_json
+            FROM matched m
+            LEFT JOIN file_annotations a ON a.path = m.path
+            LEFT JOIN first_seg fs ON fs.file_id = m.file_id
+            LEFT JOIN segments s ON s.id = fs.min_id
+            ORDER BY m.rank ASC",
         )?;
 
         let ann_rows = ann_stmt.query_map(params![fts_query, limit as i64], |r| {
@@ -814,7 +976,7 @@ impl IndexStore {
     /// Lists all indexed files with their dominant color palettes (used for color-only browsing).
     pub fn list_indexed_files(&self) -> Result<Vec<FileRecord>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, path, filename, folder_root, modality, mtime, size,
                     colors_json, width, height
              FROM files
@@ -847,19 +1009,22 @@ impl IndexStore {
 
     /// Wipes all indexed files, segments, and FTS5 entries while preserving user annotations.
     pub fn clear_all(&self) -> Result<()> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM segments_fts", [])?;
-        tx.execute("DELETE FROM segments", [])?;
-        tx.execute("DELETE FROM files", [])?;
-        tx.commit()?;
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM segments_fts", [])?;
+            tx.execute("DELETE FROM segments", [])?;
+            tx.execute("DELETE FROM files", [])?;
+            tx.commit()?;
+        }
+        self.bump_write_gen();
         Ok(())
     }
 
     /// Loads all persisted file annotations keyed by absolute file path.
     pub fn load_annotations_map(&self) -> Result<HashMap<String, FileAnnotation>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT path, tags_json, note, starred, updated_at FROM file_annotations",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -920,28 +1085,31 @@ impl IndexStore {
             .filter(|n| !n.is_empty());
         let now = now_unix_secs();
 
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
 
-        if clean_tags.is_empty() && clean_note.is_none() && !starred {
-            tx.execute("DELETE FROM file_annotations WHERE path = ?1", params![path])?;
-        } else {
-            let tags_json = serde_json::to_string(&clean_tags)?;
-            tx.execute(
-                "INSERT INTO file_annotations (path, tags_json, note, starred, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(path) DO UPDATE SET
-                    tags_json = excluded.tags_json,
-                    note = excluded.note,
-                    starred = excluded.starred,
-                    updated_at = excluded.updated_at",
-                params![path, tags_json, clean_note, i64::from(starred), now],
-            )?;
+            if clean_tags.is_empty() && clean_note.is_none() && !starred {
+                tx.execute("DELETE FROM file_annotations WHERE path = ?1", params![path])?;
+            } else {
+                let tags_json = serde_json::to_string(&clean_tags)?;
+                tx.execute(
+                    "INSERT INTO file_annotations (path, tags_json, note, starred, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(path) DO UPDATE SET
+                        tags_json = excluded.tags_json,
+                        note = excluded.note,
+                        starred = excluded.starred,
+                        updated_at = excluded.updated_at",
+                    params![path, tags_json, clean_note, i64::from(starred), now],
+                )?;
+            }
+
+            // Sync dedicated annotation FTS table (never overwrites document body in segments_fts!).
+            sync_annotation_fts_only_tx(&tx, path, &clean_tags, clean_note.as_deref())?;
+            tx.commit()?;
         }
-
-        // Sync dedicated annotation FTS table (never overwrites document body in segments_fts!).
-        sync_annotation_fts_only_tx(&tx, path, &clean_tags, clean_note.as_deref())?;
-        tx.commit()?;
+        self.bump_write_gen();
 
         Ok(FileAnnotation {
             path: path.to_string(),
@@ -959,44 +1127,50 @@ impl IndexStore {
             return Ok(0);
         }
         let now = now_unix_secs();
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let mut updated = 0usize;
+        let updated = {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            let mut updated = 0usize;
 
-        for path in paths {
-            let p = path.trim();
-            if p.is_empty() {
-                continue;
-            }
-            let existing: Option<(String, Option<String>, i64)> = tx
-                .query_row(
-                    "SELECT tags_json, note, starred FROM file_annotations WHERE path = ?1",
-                    params![p],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
+            for path in paths {
+                let p = path.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                let existing: Option<(String, Option<String>, i64)> = {
+                    let mut stmt = tx.prepare_cached(
+                        "SELECT tags_json, note, starred FROM file_annotations WHERE path = ?1",
+                    )?;
+                    stmt.query_row(params![p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                        .optional()?
+                };
 
-            let (mut tags, note, starred) = match existing {
-                Some((tj, n, s)) => (parse_tags_json(&tj), n, s != 0),
-                None => (Vec::new(), None, false),
-            };
-            if !tags.iter().any(|t| t.eq_ignore_ascii_case(&clean)) {
-                tags.push(clean.clone());
-                let tags_json = serde_json::to_string(&tags)?;
-                tx.execute(
-                    "INSERT INTO file_annotations (path, tags_json, note, starred, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(path) DO UPDATE SET
-                        tags_json = excluded.tags_json,
-                        updated_at = excluded.updated_at",
-                    params![p, tags_json, note, i64::from(starred), now],
-                )?;
-                sync_annotation_fts_only_tx(&tx, p, &tags, note.as_deref())?;
-                updated += 1;
+                let (mut tags, note, starred) = match existing {
+                    Some((tj, n, s)) => (parse_tags_json(&tj), n, s != 0),
+                    None => (Vec::new(), None, false),
+                };
+                if !tags.iter().any(|t| t.eq_ignore_ascii_case(&clean)) {
+                    tags.push(clean.clone());
+                    let tags_json = serde_json::to_string(&tags)?;
+                    let mut upsert = tx.prepare_cached(
+                        "INSERT INTO file_annotations (path, tags_json, note, starred, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(path) DO UPDATE SET
+                            tags_json = excluded.tags_json,
+                            updated_at = excluded.updated_at",
+                    )?;
+                    upsert.execute(params![p, tags_json, note, i64::from(starred), now])?;
+                    sync_annotation_fts_only_tx(&tx, p, &tags, note.as_deref())?;
+                    updated += 1;
+                }
             }
+
+            tx.commit()?;
+            updated
+        };
+        if updated > 0 {
+            self.bump_write_gen();
         }
-
-        tx.commit()?;
         Ok(updated)
     }
 
@@ -1111,24 +1285,26 @@ impl IndexStore {
     /// Lists all indexed files enriched with their first segment excerpt/OCR preview.
     pub fn list_indexed_file_summaries(&self) -> Result<Vec<IndexedFileSummary>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT f.id, f.path, f.filename, f.folder_root, f.modality, f.mtime, f.size,
+        let mut stmt = conn.prepare_cached(
+            "WITH best_seg AS (
+                 SELECT file_id,
+                        COALESCE(
+                            MIN(CASE
+                                WHEN NULLIF(TRIM(excerpt), '') IS NOT NULL
+                                  OR NULLIF(TRIM(ocr_text), '') IS NOT NULL THEN id
+                            END),
+                            MIN(id)
+                        ) AS seg_id
+                 FROM segments
+                 GROUP BY file_id
+             )
+             SELECT f.id, f.path, f.filename, f.folder_root, f.modality, f.mtime, f.size,
                     f.colors_json, f.width, f.height,
                     COALESCE(NULLIF(TRIM(s.excerpt), ''), NULLIF(TRIM(s.ocr_text), '')),
                     s.loc, s.loc_end
              FROM files f
-             LEFT JOIN segments s ON s.id = (
-                 SELECT s2.id FROM segments s2
-                 WHERE s2.file_id = f.id
-                 ORDER BY
-                     CASE
-                         WHEN NULLIF(TRIM(s2.excerpt), '') IS NOT NULL
-                           OR NULLIF(TRIM(s2.ocr_text), '') IS NOT NULL THEN 0
-                         ELSE 1
-                     END ASC,
-                     s2.id ASC
-                 LIMIT 1
-             )
+             LEFT JOIN best_seg bs ON bs.file_id = f.id
+             LEFT JOIN segments s ON s.id = bs.seg_id
              WHERE f.state = 'indexed'
              ORDER BY f.mtime DESC, f.path ASC",
         )?;
@@ -1162,22 +1338,24 @@ impl IndexStore {
     /// Loads one primary embedding vector per indexed file (preferring image segments, then earliest segment).
     pub fn load_primary_file_vectors(&self) -> Result<Vec<PrimaryFileVector>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT f.id, f.path, f.filename, f.folder_root, f.modality, f.mtime, f.size,
+        let mut stmt = conn.prepare_cached(
+            "WITH best_vec AS (
+                 SELECT file_id,
+                        COALESCE(
+                            MIN(CASE WHEN segment_kind = 'image' THEN id END),
+                            MIN(id)
+                        ) AS seg_id
+                 FROM segments
+                 WHERE vec IS NOT NULL AND length(vec) >= 2
+                 GROUP BY file_id
+             )
+             SELECT f.id, f.path, f.filename, f.folder_root, f.modality, f.mtime, f.size,
                     f.colors_json, f.width, f.height,
                     COALESCE(NULLIF(TRIM(s.excerpt), ''), NULLIF(TRIM(s.ocr_text), '')),
                     s.loc, s.loc_end, s.vec
              FROM files f
-             JOIN segments s ON s.id = (
-                 SELECT s2.id FROM segments s2
-                 WHERE s2.file_id = f.id
-                   AND s2.vec IS NOT NULL
-                   AND length(s2.vec) >= 2
-                 ORDER BY
-                     CASE WHEN s2.segment_kind = 'image' THEN 0 ELSE 1 END ASC,
-                     s2.id ASC
-                 LIMIT 1
-             )
+             JOIN best_vec bv ON bv.file_id = f.id
+             JOIN segments s ON s.id = bv.seg_id
              WHERE f.state = 'indexed'
              ORDER BY f.mtime DESC, f.path ASC",
         )?;
@@ -1185,7 +1363,7 @@ impl IndexStore {
             let colors_json: Option<String> = r.get(7)?;
             let width: Option<i64> = r.get(8)?;
             let height: Option<i64> = r.get(9)?;
-            let blob: Vec<u8> = r.get(13)?;
+            let blob = r.get_ref(13)?.as_blob()?;
             Ok(PrimaryFileVector {
                 id: r.get(0)?,
                 path: r.get(1)?,
@@ -1200,7 +1378,7 @@ impl IndexStore {
                 excerpt: r.get(10)?,
                 loc: r.get(11)?,
                 loc_end: r.get(12)?,
-                vec: decode_vec_f16_to_f32(&blob),
+                vec: decode_vec_f16_to_f32(blob),
             })
         })?;
         let mut out = Vec::new();
@@ -1216,7 +1394,7 @@ impl IndexStore {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT path, filename, modality, COALESCE(error_detail, ''), updated_at
              FROM files
              WHERE state = 'failed'
@@ -1242,13 +1420,18 @@ impl IndexStore {
     /// Resets all failed file rows back to `pending` so they will be retried on the next index pass.
     pub fn reset_failed_files(&self) -> Result<usize> {
         let now = now_unix_secs();
-        let conn = self.conn.lock();
-        let updated = conn.execute(
-            "UPDATE files
-             SET state = 'pending', error_detail = NULL, updated_at = ?1
-             WHERE state = 'failed'",
-            params![now],
-        )?;
+        let updated = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare_cached(
+                "UPDATE files
+                 SET state = 'pending', error_detail = NULL, updated_at = ?1
+                 WHERE state = 'failed'",
+            )?;
+            stmt.execute(params![now])?
+        };
+        if updated > 0 {
+            self.bump_write_gen();
+        }
         Ok(updated)
     }
 }
