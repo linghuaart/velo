@@ -228,15 +228,16 @@ fn sync_annotation_fts_only_tx(
 pub(crate) struct StoreReadCache {
     pub(crate) generation: Option<(u64, i64)>,
     pub(crate) annotations: Option<Arc<HashMap<String, FileAnnotation>>>,
+    pub(crate) analytics: Option<crate::analytics::AnalyticsCache>,
 }
 
 impl StoreReadCache {
     pub(crate) fn clear(&mut self) {
         self.generation = None;
         self.annotations = None;
+        self.analytics = None;
     }
 
-    #[allow(dead_code)]
     pub(crate) fn ensure_generation(&mut self, generation: (u64, i64)) {
         if self.generation != Some(generation) {
             self.clear();
@@ -313,7 +314,6 @@ impl IndexStore {
     }
 
     /// Returns a generation-validated, cached `Arc` of all file annotations.
-    #[allow(dead_code)]
     pub(crate) fn load_annotations_cached(&self) -> Result<Arc<HashMap<String, FileAnnotation>>> {
         let generation = self.cache_generation();
         {

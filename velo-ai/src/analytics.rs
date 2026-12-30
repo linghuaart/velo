@@ -1,17 +1,190 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
 
-use crate::color::{delta_e_lab, matches_color_filter, rgb_to_hex, rgb_to_lab};
-use crate::store::{IndexStore, PrimaryFileVector};
+use crate::color::{delta_e_lab, hex_to_lab, min_delta_e_lab, rgb_to_hex, rgb_to_lab};
+use crate::searcher::dot_f32_unrolled;
+use crate::store::{IndexStore, IndexedFileSummary, PrimaryFileVector};
 use crate::types::{
     AiBrowseRequest, AiBrowseResponse, AiBrowseSort, AiClusterRequest, AiClustersResponse,
     AiLibraryInsights, AiSearchHit, AiSimilarCluster, AiVisualMapEdge, AiVisualMapPoint,
     AiVisualMapRequest, AiVisualMapResponse, ColorCloudItem, DominantColor, FileModality,
     MatchSource, ModalityCount, SubfolderCount,
 };
+
+#[inline(always)]
+fn modality_code(m: FileModality) -> u8 {
+    match m {
+        FileModality::Image => 0,
+        FileModality::Document => 1,
+        FileModality::Pdf => 2,
+        FileModality::Audio => 3,
+        FileModality::Video => 4,
+        FileModality::Code => 5,
+        FileModality::WebClip => 6,
+    }
+}
+
+fn normalized_modalities_key(modalities: &[FileModality]) -> Vec<u8> {
+    let mut codes: Vec<u8> = modalities.iter().copied().map(modality_code).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+}
+
+fn normalized_folders_key(folders: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = folders
+        .iter()
+        .map(|f| f.trim_end_matches('/').to_string())
+        .filter(|f| !f.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ClusterCacheKey {
+    modalities: Vec<u8>,
+    folders: Vec<String>,
+    threshold_bits: u32,
+    min_size: usize,
+    max_clusters: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MapCacheKey {
+    modalities: Vec<u8>,
+    folders: Vec<String>,
+    limit: usize,
+}
+
+struct CachedSummary {
+    summary: IndexedFileSummary,
+    filename_lower: String,
+}
+
+struct CachedPrimaryMatrix {
+    items: Vec<PrimaryFileVector>,
+    flat_matrix: Vec<f32>,
+    dim: usize,
+}
+
+struct CachedVisualMapBase {
+    total_candidates: usize,
+    items: Vec<PrimaryFileVector>,
+    flat_matrix: Vec<f32>,
+    dim: usize,
+    coords: Vec<(f32, f32)>,
+    path_to_idx: HashMap<String, usize>,
+    parent_folders: Vec<String>,
+}
+
+/// Resident generation-keyed analytics cache owned by `IndexStore::read_cache`.
+#[derive(Default)]
+pub(crate) struct AnalyticsCache {
+    summaries: Option<Arc<Vec<CachedSummary>>>,
+    insights: Option<AiLibraryInsights>,
+    primary_matrix: Option<Arc<CachedPrimaryMatrix>>,
+    clusters: HashMap<ClusterCacheKey, AiClustersResponse>,
+    visual_maps: HashMap<MapCacheKey, Arc<CachedVisualMapBase>>,
+}
+
+type CacheGen = (u64, i64);
+type CachedSummaries = Arc<Vec<CachedSummary>>;
+
+fn load_summaries_cached(store: &IndexStore) -> Result<(CachedSummaries, CacheGen)> {
+    let generation = store.cache_generation();
+    {
+        let mut cache = store.read_cache.lock();
+        cache.ensure_generation(generation);
+        if let Some(ref ac) = cache.analytics
+            && let Some(ref s) = ac.summaries
+        {
+            return Ok((Arc::clone(s), generation));
+        }
+    }
+    let raw = store.list_indexed_file_summaries()?;
+    let cached = Arc::new(
+        raw.into_iter()
+            .map(|summary| {
+                let filename_lower = summary.filename.to_lowercase();
+                CachedSummary {
+                    summary,
+                    filename_lower,
+                }
+            })
+            .collect(),
+    );
+    let mut cache = store.read_cache.lock();
+    if cache.generation == Some(generation) {
+        cache.analytics.get_or_insert_with(Default::default).summaries = Some(Arc::clone(&cached));
+    }
+    Ok((cached, generation))
+}
+
+fn load_primary_matrix_cached(
+    store: &IndexStore,
+) -> Result<(Arc<CachedPrimaryMatrix>, (u64, i64))> {
+    let generation = store.cache_generation();
+    {
+        let mut cache = store.read_cache.lock();
+        cache.ensure_generation(generation);
+        if let Some(ref ac) = cache.analytics
+            && let Some(ref pm) = ac.primary_matrix
+        {
+            return Ok((Arc::clone(pm), generation));
+        }
+    }
+    let raw_rows = store.load_primary_file_vectors()?;
+    let mut items: Vec<PrimaryFileVector> = Vec::with_capacity(raw_rows.len());
+    let mut dim = usize::MAX;
+    for r in &raw_rows {
+        if !r.vec.is_empty() && r.vec.len() < dim {
+            dim = r.vec.len();
+        }
+    }
+    let actual_dim = if dim == usize::MAX { 0 } else { dim };
+    let mut flat_matrix = Vec::with_capacity(raw_rows.len() * actual_dim);
+
+    for row in raw_rows {
+        if actual_dim == 0 || row.vec.len() < actual_dim {
+            continue;
+        }
+        let mut norm_sq = 0.0f32;
+        for &x in &row.vec[..actual_dim] {
+            if x.is_finite() {
+                norm_sq += x * x;
+            }
+        }
+        let norm = norm_sq.sqrt();
+        if !norm.is_finite() || norm <= 1e-8 {
+            continue;
+        }
+        let inv = 1.0 / norm;
+        for &x in &row.vec[..actual_dim] {
+            flat_matrix.push(if x.is_finite() { x * inv } else { 0.0 });
+        }
+        items.push(row);
+    }
+
+    let pm = Arc::new(CachedPrimaryMatrix {
+        items,
+        flat_matrix,
+        dim: actual_dim,
+    });
+    let mut cache = store.read_cache.lock();
+    if cache.generation == Some(generation) {
+        cache
+            .analytics
+            .get_or_insert_with(Default::default)
+            .primary_matrix = Some(Arc::clone(&pm));
+    }
+    Ok((pm, generation))
+}
 
 const DEFAULT_BROWSE_LIMIT: usize = 60;
 const MAX_BROWSE_LIMIT: usize = 500;
@@ -191,59 +364,45 @@ pub fn browse_assets(store: &IndexStore, req: &AiBrowseRequest) -> Result<AiBrow
         .color_tolerance
         .unwrap_or(DEFAULT_COLOR_TOLERANCE)
         .clamp(1.0, 100.0);
+    let target_lab = color_hex.and_then(hex_to_lab);
+    let invalid_color = color_hex.is_some() && target_lab.is_none();
     let tag_filter = req
         .tag
         .as_deref()
         .map(|t| t.trim().trim_start_matches('#').trim())
         .filter(|t| !t.is_empty());
 
-    let annotations = store.load_annotations_map()?;
-    let files = store.list_indexed_file_summaries()?;
-    let mut filtered: Vec<(crate::store::IndexedFileSummary, Option<f32>)> = Vec::new();
+    let annotations = store.load_annotations_cached()?;
+    let (summaries, _) = load_summaries_cached(store)?;
+    let mut filtered: Vec<(usize, Option<f32>)> = Vec::new();
 
-    for f in files {
-        if !matches_scope(&f.path, f.modality, &req.modalities, &req.folders) {
-            continue;
-        }
-        let ann = annotations.get(&f.path);
-        if req.starred_only && !ann.is_some_and(|a| a.starred) {
-            continue;
-        }
-        if let Some(wanted) = tag_filter
-            && !ann.is_some_and(|a| a.tags.iter().any(|t| t.eq_ignore_ascii_case(wanted)))
-        {
-            continue;
-        }
-        let color_de = if let Some(hex) = color_hex {
-            match matches_color_filter(&f.dominant_colors, hex, color_tol) {
-                Some(de) => Some(de),
-                None => continue,
+    if !invalid_color {
+        for (idx, cs) in summaries.iter().enumerate() {
+            let f = &cs.summary;
+            if !matches_scope(&f.path, f.modality, &req.modalities, &req.folders) {
+                continue;
             }
-        } else {
-            None
-        };
-        filtered.push((f, color_de));
-    }
-
-    match req.sort {
-        AiBrowseSort::Recent => filtered.sort_by(|a, b| {
-            b.0.mtime
-                .cmp(&a.0.mtime)
-                .then_with(|| a.0.filename.to_lowercase().cmp(&b.0.filename.to_lowercase()))
-                .then_with(|| a.0.path.cmp(&b.0.path))
-        }),
-        AiBrowseSort::Name => filtered.sort_by(|a, b| {
-            a.0.filename
-                .to_lowercase()
-                .cmp(&b.0.filename.to_lowercase())
-                .then_with(|| a.0.path.cmp(&b.0.path))
-        }),
-        AiBrowseSort::Size => filtered.sort_by(|a, b| {
-            b.0.size
-                .cmp(&a.0.size)
-                .then_with(|| a.0.filename.to_lowercase().cmp(&b.0.filename.to_lowercase()))
-                .then_with(|| a.0.path.cmp(&b.0.path))
-        }),
+            if req.starred_only || tag_filter.is_some() {
+                let ann = annotations.get(&f.path);
+                if req.starred_only && !ann.is_some_and(|a| a.starred) {
+                    continue;
+                }
+                if let Some(wanted) = tag_filter
+                    && !ann.is_some_and(|a| a.tags.iter().any(|t| t.eq_ignore_ascii_case(wanted)))
+                {
+                    continue;
+                }
+            }
+            let color_de = if let Some(lab) = target_lab {
+                match min_delta_e_lab(&f.dominant_colors, lab, color_tol) {
+                    Some(de) => Some(de),
+                    None => continue,
+                }
+            } else {
+                None
+            };
+            filtered.push((idx, color_de));
+        }
     }
 
     let total = filtered.len();
@@ -251,11 +410,41 @@ pub fn browse_assets(store: &IndexStore, req: &AiBrowseRequest) -> Result<AiBrow
     let end_idx = start_idx.saturating_add(limit).min(total);
     let has_more = end_idx < total;
 
+    let cmp = |a: &(usize, Option<f32>), b: &(usize, Option<f32>)| {
+        let ca = &summaries[a.0];
+        let cb = &summaries[b.0];
+        match req.sort {
+            AiBrowseSort::Recent => cb
+                .summary
+                .mtime
+                .cmp(&ca.summary.mtime)
+                .then_with(|| ca.filename_lower.cmp(&cb.filename_lower))
+                .then_with(|| ca.summary.path.cmp(&cb.summary.path)),
+            AiBrowseSort::Name => ca
+                .filename_lower
+                .cmp(&cb.filename_lower)
+                .then_with(|| ca.summary.path.cmp(&cb.summary.path)),
+            AiBrowseSort::Size => cb
+                .summary
+                .size
+                .cmp(&ca.summary.size)
+                .then_with(|| ca.filename_lower.cmp(&cb.filename_lower))
+                .then_with(|| ca.summary.path.cmp(&cb.summary.path)),
+        }
+    };
+
+    if end_idx < total {
+        filtered.select_nth_unstable_by(end_idx, cmp);
+        filtered.truncate(end_idx);
+    }
+    filtered.sort_by(cmp);
+
     let hits = filtered
         .into_iter()
         .skip(start_idx)
         .take(end_idx - start_idx)
-        .map(|(f, color_de)| {
+        .map(|(idx, color_de)| {
+            let f = &summaries[idx].summary;
             let (score, match_sources) = match color_de {
                 Some(de) => (
                     (1.0 - (de / color_tol)).clamp(0.0, 1.0),
@@ -265,17 +454,17 @@ pub fn browse_assets(store: &IndexStore, req: &AiBrowseRequest) -> Result<AiBrow
             };
             let ann = annotations.get(&f.path);
             AiSearchHit {
-                path: f.path,
-                filename: f.filename,
+                path: f.path.clone(),
+                filename: f.filename.clone(),
                 modality: f.modality,
                 score,
                 z_score: None,
                 cosine: None,
                 match_sources,
-                excerpt: f.excerpt,
+                excerpt: f.excerpt.clone(),
                 loc: f.loc,
                 loc_end: f.loc_end,
-                dominant_colors: f.dominant_colors,
+                dominant_colors: f.dominant_colors.clone(),
                 modified_ts: f.mtime,
                 size_bytes: f.size,
                 width: f.width,
@@ -359,10 +548,11 @@ fn lab_hex_rgb(c: &DominantColor) -> (f64, f64, f64) {
     }
 }
 
-fn build_real_color_cloud(files: &[crate::store::IndexedFileSummary]) -> Vec<ColorCloudItem> {
+fn build_real_color_cloud(files: &[CachedSummary]) -> Vec<ColorCloudItem> {
     let mut bins: HashMap<(i16, i16, i16), LabCloudBucket> = HashMap::new();
 
-    for f in files {
+    for cs in files {
+        let f = &cs.summary;
         for (idx, c) in f.dominant_colors.iter().enumerate() {
             // Always include primary dominant color; include secondary colors with >= 8% share.
             if idx > 0 && c.ratio < 0.08 {
@@ -524,14 +714,26 @@ fn build_real_color_cloud(files: &[crate::store::IndexedFileSummary]) -> Vec<Col
 /// Computes live library insights: modality breakdown, real Lab color cloud, subfolder counts,
 /// and recent failed files for transparent error recovery.
 pub fn library_insights(store: &IndexStore) -> Result<AiLibraryInsights> {
+    let generation = store.cache_generation();
+    {
+        let mut cache = store.read_cache.lock();
+        cache.ensure_generation(generation);
+        if let Some(ref ac) = cache.analytics
+            && let Some(ref cached) = ac.insights
+        {
+            return Ok(cached.clone());
+        }
+    }
+
     let stats = store.stats()?;
-    let files = store.list_indexed_file_summaries()?;
+    let (files, _) = load_summaries_cached(store)?;
     let recent_failures = store.list_recent_failures(MAX_RECENT_FAILURES)?;
 
     let mut mod_map: HashMap<FileModality, usize> = HashMap::new();
     let mut sub_map: HashMap<String, (String, usize)> = HashMap::new();
 
-    for f in &files {
+    for cs in files.iter() {
+        let f = &cs.summary;
         *mod_map.entry(f.modality).or_insert(0) += 1;
         let (folder_path, folder_name) = parent_folder(&f.path);
         let entry = sub_map.entry(folder_path).or_insert((folder_name, 0));
@@ -568,7 +770,7 @@ pub fn library_insights(store: &IndexStore) -> Result<AiLibraryInsights> {
     let top_tags = store.list_all_tags()?;
     let starred_count = store.starred_count()?;
 
-    Ok(AiLibraryInsights {
+    let insights = AiLibraryInsights {
         total_files: stats.total_files,
         indexed_files: stats.indexed_files,
         failed_files: stats.failed_files,
@@ -579,7 +781,12 @@ pub fn library_insights(store: &IndexStore) -> Result<AiLibraryInsights> {
         recent_failures,
         top_tags,
         starred_count,
-    })
+    };
+    let mut cache = store.read_cache.lock();
+    if cache.generation == Some(generation) {
+        cache.analytics.get_or_insert_with(Default::default).insights = Some(insights.clone());
+    }
+    Ok(insights)
 }
 
 fn normalize_f32_vec(v: &[f32]) -> Option<Vec<f32>> {
@@ -596,16 +803,6 @@ fn normalize_f32_vec(v: &[f32]) -> Option<Vec<f32>> {
             .map(|x| if x.is_finite() { x / norm } else { 0.0 })
             .collect(),
     )
-}
-
-#[inline]
-fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    let mut sum = 0.0f32;
-    for i in 0..n {
-        sum += a[i] * b[i];
-    }
-    sum
 }
 
 fn aggregate_cluster_colors(members: &[&PrimaryFileVector]) -> Vec<DominantColor> {
@@ -801,24 +998,6 @@ fn build_cluster_title(
     format!("相似{} ({})", modality_label_zh(top_mod), members.len())
 }
 
-fn load_normalized_candidates(
-    store: &IndexStore,
-    modalities: &[FileModality],
-    folders: &[String],
-) -> Result<Vec<(PrimaryFileVector, Vec<f32>)>> {
-    let rows = store.load_primary_file_vectors()?;
-    let mut out = Vec::new();
-    for row in rows {
-        if !matches_scope(&row.path, row.modality, modalities, folders) {
-            continue;
-        }
-        if let Some(normed) = normalize_f32_vec(&row.vec) {
-            out.push((row, normed));
-        }
-    }
-    Ok(out)
-}
-
 /// Automatically clusters visually/semantically similar files using bounded greedy leader
 /// cosine clustering over existing fp16 primary vectors (zero extra AI inference).
 pub fn cluster_similar_files(
@@ -833,33 +1012,62 @@ pub fn cluster_similar_files(
     let min_size = req.min_size.unwrap_or(DEFAULT_CLUSTER_MIN_SIZE).max(2);
     let max_clusters = req.max_clusters.unwrap_or(DEFAULT_MAX_CLUSTERS).clamp(1, 200);
 
-    let mut candidates = load_normalized_candidates(store, &req.modalities, &req.folders)?;
-    if candidates.len() > MAX_CLUSTER_EVAL_FILES {
-        candidates.truncate(MAX_CLUSTER_EVAL_FILES);
-    }
-    let total_evaluated_files = candidates.len();
+    let key = ClusterCacheKey {
+        modalities: normalized_modalities_key(&req.modalities),
+        folders: normalized_folders_key(&req.folders),
+        threshold_bits: threshold.to_bits(),
+        min_size,
+        max_clusters,
+    };
 
-    // Greedy leader clustering: each item joins the highest-similarity leader with cos >= threshold.
-    // Prevents single-linkage mega-cluster chaining while keeping runtime fast and deterministic.
-    let mut leader_indices: Vec<usize> = Vec::new();
+    let (pm, generation) = load_primary_matrix_cached(store)?;
+    {
+        let mut cache = store.read_cache.lock();
+        cache.ensure_generation(generation);
+        if let Some(ref ac) = cache.analytics
+            && let Some(cached) = ac.clusters.get(&key)
+        {
+            return Ok(cached.clone());
+        }
+    }
+
+    let dim = pm.dim;
+    let mut scoped_indices: Vec<usize> = Vec::with_capacity(pm.items.len());
+    for (idx, item) in pm.items.iter().enumerate() {
+        if matches_scope(&item.path, item.modality, &req.modalities, &req.folders) {
+            scoped_indices.push(idx);
+            if scoped_indices.len() >= MAX_CLUSTER_EVAL_FILES {
+                break;
+            }
+        }
+    }
+    let total_evaluated_files = scoped_indices.len();
+
+    // Greedy leader clustering over flat contiguous L2-normalized matrix with unrolled dot product.
+    let mut leader_rows: Vec<usize> = Vec::new();
     let mut groups: Vec<Vec<(usize, f32)>> = Vec::new();
 
-    for (idx, (_, vec)) in candidates.iter().enumerate() {
+    for &row_idx in &scoped_indices {
+        let vec = &pm.flat_matrix[row_idx * dim..(row_idx + 1) * dim];
         let mut best: Option<(usize, f32)> = None;
-        for (g_idx, &leader_idx) in leader_indices.iter().enumerate() {
-            let sim = dot_f32(vec, &candidates[leader_idx].1).clamp(-1.0, 1.0);
+        for (g_idx, &leader_row) in leader_rows.iter().enumerate() {
+            let leader_vec = &pm.flat_matrix[leader_row * dim..(leader_row + 1) * dim];
+            let sim = dot_f32_unrolled(vec, leader_vec).clamp(-1.0, 1.0);
             if sim >= threshold && best.is_none_or(|(_, prev)| sim > prev) {
                 best = Some((g_idx, sim));
             }
         }
         if let Some((g_idx, sim)) = best {
-            groups[g_idx].push((idx, sim));
+            groups[g_idx].push((row_idx, sim));
         } else {
-            leader_indices.push(idx);
-            groups.push(vec![(idx, 1.0)]);
+            leader_rows.push(row_idx);
+            groups.push(vec![(row_idx, 1.0)]);
         }
     }
 
+    // Exact O(G * dim) unit-vector identity for mean pairwise cosine similarity:
+    // avg_sim = (dot(sum_vec, sum_vec) - G) / (G * (G - 1))
+    let mut sum_vec = vec![0.0f32; dim];
     let mut raw_clusters: Vec<(Vec<(usize, f32)>, f32)> = Vec::new();
     for mut g in groups {
         if g.len() < min_size {
@@ -867,24 +1075,16 @@ pub fn cluster_similar_files(
         }
         g.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let avg_sim = if g.len() <= 50 {
-            let mut sum = 0.0f32;
-            let mut pairs = 0usize;
-            for i in 0..g.len() {
-                for j in (i + 1)..g.len() {
-                    sum += dot_f32(&candidates[g[i].0].1, &candidates[g[j].0].1).clamp(0.0, 1.0);
-                    pairs += 1;
-                }
+        let g_len = g.len() as f32;
+        sum_vec.fill(0.0);
+        for &(row_idx, _) in &g {
+            let row = &pm.flat_matrix[row_idx * dim..(row_idx + 1) * dim];
+            for (dst, &src) in sum_vec.iter_mut().zip(row.iter()) {
+                *dst += src;
             }
-            if pairs > 0 {
-                sum / pairs as f32
-            } else {
-                1.0
-            }
-        } else {
-            g.iter().skip(1).map(|&(_, s)| s.clamp(0.0, 1.0)).sum::<f32>()
-                / (g.len() - 1).max(1) as f32
-        };
+        }
+        let sum_norm_sq = dot_f32_unrolled(&sum_vec, &sum_vec);
+        let avg_sim = ((sum_norm_sq - g_len) / (g_len * (g_len - 1.0))).clamp(-1.0, 1.0);
 
         raw_clusters.push((g, avg_sim));
     }
@@ -892,7 +1092,7 @@ pub fn cluster_similar_files(
     raw_clusters.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| b.1.total_cmp(&a.1)));
     raw_clusters.truncate(max_clusters);
 
-    let annotations = store.load_annotations_map()?;
+    let annotations = store.load_annotations_cached()?;
     let mut total_clustered_files = 0usize;
     let clusters: Vec<AiSimilarCluster> = raw_clusters
         .into_iter()
@@ -900,13 +1100,13 @@ pub fn cluster_similar_files(
         .map(|(cluster_idx, (group, avg_similarity))| {
             total_clustered_files += group.len();
             let member_refs: Vec<&PrimaryFileVector> =
-                group.iter().map(|&(idx, _)| &candidates[idx].0).collect();
+                group.iter().map(|&(row_idx, _)| &pm.items[row_idx]).collect();
             let dominant_colors = aggregate_cluster_colors(&member_refs);
             let title = build_cluster_title(&member_refs, &dominant_colors);
             let members = group
                 .into_iter()
-                .map(|(idx, sim)| {
-                    let f = &candidates[idx].0;
+                .map(|(row_idx, sim)| {
+                    let f = &pm.items[row_idx];
                     let ann = annotations.get(&f.path);
                     AiSearchHit {
                         path: f.path.clone(),
@@ -941,36 +1141,47 @@ pub fn cluster_similar_files(
         })
         .collect();
 
-    Ok(AiClustersResponse {
+    let response = AiClustersResponse {
         clusters,
         total_clustered_files,
         total_evaluated_files,
         elapsed_ms: start.elapsed().as_millis() as u64,
-    })
+    };
+    let mut cache = store.read_cache.lock();
+    if cache.generation == Some(generation) {
+        cache
+            .analytics
+            .get_or_insert_with(Default::default)
+            .clusters
+            .insert(key, response.clone());
+    }
+    Ok(response)
 }
 
-fn find_largest_norm_row(rows: &[Vec<f32>]) -> Option<Vec<f32>> {
+fn find_largest_norm_row_flat(centered: &[f32], n: usize, dim: usize) -> Option<Vec<f32>> {
     let mut best_idx = None;
     let mut best_norm_sq = 1e-12f32;
-    for (i, r) in rows.iter().enumerate() {
-        let ns: f32 = r.iter().map(|v| v * v).sum();
+    for i in 0..n {
+        let row = &centered[i * dim..(i + 1) * dim];
+        let ns = dot_f32_unrolled(row, row);
         if ns > best_norm_sq {
             best_norm_sq = ns;
             best_idx = Some(i);
         }
     }
-    best_idx.and_then(|i| normalize_f32_vec(&rows[i]))
+    best_idx.and_then(|i| normalize_f32_vec(&centered[i * dim..(i + 1) * dim]))
 }
 
 fn orthogonalize_against(vec: &mut [f32], basis: &[f32]) {
-    let proj = dot_f32(vec, basis);
+    let proj = dot_f32_unrolled(vec, basis);
     for (v, &b) in vec.iter_mut().zip(basis.iter()) {
         *v -= proj * b;
     }
 }
 
-fn power_iteration_axis(
-    centered: &[Vec<f32>],
+fn power_iteration_axis_flat(
+    centered: &[f32],
+    n: usize,
     dim: usize,
     init_seed: Vec<f32>,
     ortho_against: Option<&[f32]>,
@@ -982,7 +1193,7 @@ fn power_iteration_axis(
     let mut u = match normalize_f32_vec(&u) {
         Some(v) => v,
         None => {
-            let mut fallback = find_largest_norm_row(centered)?;
+            let mut fallback = find_largest_norm_row_flat(centered, n, dim)?;
             if let Some(b) = ortho_against {
                 orthogonalize_against(&mut fallback, b);
             }
@@ -993,8 +1204,9 @@ fn power_iteration_axis(
     let mut next_w = vec![0.0f32; dim];
     for _ in 0..PCA_POWER_ITERATIONS {
         next_w.fill(0.0);
-        for row in centered {
-            let s = dot_f32(row, &u);
+        for i in 0..n {
+            let row = &centered[i * dim..(i + 1) * dim];
+            let s = dot_f32_unrolled(row, &u);
             if s.abs() <= 1e-12 {
                 continue;
             }
@@ -1008,8 +1220,7 @@ fn power_iteration_axis(
         match normalize_f32_vec(&next_w) {
             Some(new_u) => u = new_u,
             None => {
-                // Retry once from the highest-energy residual row (handles exact seed orthogonality).
-                let mut fallback = find_largest_norm_row(centered)?;
+                let mut fallback = find_largest_norm_row_flat(centered, n, dim)?;
                 if let Some(b) = ortho_against {
                     orthogonalize_against(&mut fallback, b);
                 }
@@ -1019,8 +1230,17 @@ fn power_iteration_axis(
         }
     }
 
-    let coords: Vec<f32> = centered.iter().map(|row| dot_f32(row, &u)).collect();
-    let max_abs = coords.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    let mut coords = Vec::with_capacity(n);
+    let mut max_abs = 0.0f32;
+    for i in 0..n {
+        let row = &centered[i * dim..(i + 1) * dim];
+        let c = dot_f32_unrolled(row, &u);
+        let a = c.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+        coords.push(c);
+    }
     if !max_abs.is_finite() || max_abs <= 1e-7 {
         return None;
     }
@@ -1060,23 +1280,21 @@ fn normalize_coords_to_canvas(values: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-fn compute_pca_2d(vecs: &[Vec<f32>]) -> Vec<(f32, f32)> {
-    let n = vecs.len();
+fn compute_pca_2d_flat(flat_vecs: &[f32], n: usize, dim: usize) -> Vec<(f32, f32)> {
     match n {
         0 => return Vec::new(),
         1 => return vec![(0.5, 0.5)],
         2 => return vec![(0.22, 0.5), (0.78, 0.5)],
         _ => {}
     }
-
-    let dim = vecs.iter().map(|v| v.len()).min().unwrap_or(0);
     if dim == 0 {
         return vec![(0.5, 0.5); n];
     }
 
     let mut mean = vec![0.0f32; dim];
-    for v in vecs {
-        for (m, &x) in mean.iter_mut().zip(v.iter().take(dim)) {
+    for i in 0..n {
+        let row = &flat_vecs[i * dim..(i + 1) * dim];
+        for (m, &x) in mean.iter_mut().zip(row.iter()) {
             *m += x;
         }
     }
@@ -1085,22 +1303,27 @@ fn compute_pca_2d(vecs: &[Vec<f32>]) -> Vec<(f32, f32)> {
         *m *= inv_n;
     }
 
-    let mut centered: Vec<Vec<f32>> = vecs
-        .iter()
-        .map(|v| v.iter().take(dim).zip(mean.iter()).map(|(&x, &m)| x - m).collect())
-        .collect();
+    let mut centered = vec![0.0f32; n * dim];
+    for i in 0..n {
+        let src = &flat_vecs[i * dim..(i + 1) * dim];
+        let dst = &mut centered[i * dim..(i + 1) * dim];
+        for ((d, &x), &m) in dst.iter_mut().zip(src.iter()).zip(mean.iter()) {
+            *d = x - m;
+        }
+    }
 
     let seed1: Vec<f32> = (0..dim)
         .map(|j| ((j as f32 + 1.0) * 0.731).sin() + 0.25 * ((j as f32 + 3.0) * 1.193).cos())
         .collect();
 
-    let (pc1, raw_x) = match power_iteration_axis(&centered, dim, seed1, None) {
+    let (pc1, raw_x) = match power_iteration_axis_flat(&centered, n, dim, seed1, None) {
         Some(res) => res,
         None => return vec![(0.5, 0.5); n],
     };
 
     // Deflate centered matrix along PC1 so PC2 captures the orthogonal direction of max variance.
-    for (row, &cx) in centered.iter_mut().zip(raw_x.iter()) {
+    for (i, &cx) in raw_x.iter().enumerate() {
+        let row = &mut centered[i * dim..(i + 1) * dim];
         for (rv, &p1) in row.iter_mut().zip(pc1.iter()) {
             *rv -= cx * p1;
         }
@@ -1110,7 +1333,7 @@ fn compute_pca_2d(vecs: &[Vec<f32>]) -> Vec<(f32, f32)> {
         .map(|j| ((j as f32 + 2.0) * 1.117).cos() - 0.30 * ((j as f32 + 5.0) * 0.613).sin())
         .collect();
 
-    let raw_y = match power_iteration_axis(&centered, dim, seed2, Some(&pc1)) {
+    let raw_y = match power_iteration_axis_flat(&centered, n, dim, seed2, Some(&pc1)) {
         Some((_, coords)) => coords,
         None => vec![0.0; n],
     };
@@ -1118,6 +1341,98 @@ fn compute_pca_2d(vecs: &[Vec<f32>]) -> Vec<(f32, f32)> {
     let xs = normalize_coords_to_canvas(&raw_x);
     let ys = normalize_coords_to_canvas(&raw_y);
     xs.into_iter().zip(ys).collect()
+}
+
+#[cfg(test)]
+fn compute_pca_2d(vecs: &[Vec<f32>]) -> Vec<(f32, f32)> {
+    let n = vecs.len();
+    let dim = vecs.iter().map(|v| v.len()).min().unwrap_or(0);
+    let mut flat = Vec::with_capacity(n * dim);
+    for v in vecs {
+        flat.extend_from_slice(&v[..dim]);
+    }
+    compute_pca_2d_flat(&flat, n, dim)
+}
+
+fn build_visual_map_response_from_base(
+    base: &CachedVisualMapBase,
+    focus_idx: Option<usize>,
+    neighbor_k: usize,
+    annotations: &HashMap<String, crate::types::FileAnnotation>,
+    start: Instant,
+) -> AiVisualMapResponse {
+    let n = base.items.len();
+    let dim = base.dim;
+    let mut sims_to_focus: Vec<Option<f32>> = vec![None; n];
+    let mut edges: Vec<AiVisualMapEdge> = Vec::new();
+    if let Some(fi) = focus_idx {
+        let fv = &base.flat_matrix[fi * dim..(fi + 1) * dim];
+        let mut neighbors: Vec<(usize, f32)> = Vec::with_capacity(n);
+        for (i, sim_slot) in sims_to_focus.iter_mut().enumerate() {
+            if i == fi {
+                *sim_slot = Some(1.0);
+                continue;
+            }
+            let rv = &base.flat_matrix[i * dim..(i + 1) * dim];
+            let sim = dot_f32_unrolled(fv, rv).clamp(-1.0, 1.0);
+            *sim_slot = Some(sim);
+            neighbors.push((i, sim));
+        }
+        if neighbors.len() > neighbor_k {
+            neighbors.select_nth_unstable_by(neighbor_k, |a, b| {
+                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            });
+            neighbors.truncate(neighbor_k);
+        }
+        neighbors.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let src_path = &base.items[fi].path;
+        edges.reserve(neighbors.len());
+        for (ni, sim) in neighbors {
+            edges.push(AiVisualMapEdge {
+                source_path: src_path.clone(),
+                target_path: base.items[ni].path.clone(),
+                similarity: sim,
+            });
+        }
+    }
+
+    let points: Vec<AiVisualMapPoint> = base
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let (x, y) = base.coords[i];
+            let primary_hex = f.dominant_colors.first().map(|c| c.hex.clone());
+            let ann = annotations.get(&f.path);
+            AiVisualMapPoint {
+                path: f.path.clone(),
+                filename: f.filename.clone(),
+                modality: f.modality,
+                x,
+                y,
+                primary_hex,
+                dominant_colors: f.dominant_colors.clone(),
+                folder: base.parent_folders[i].clone(),
+                modified_ts: f.mtime,
+                size_bytes: f.size,
+                width: f.width,
+                height: f.height,
+                excerpt: f.excerpt.clone(),
+                similarity_to_focus: sims_to_focus[i],
+                tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                note: ann.and_then(|a| a.note.clone()),
+                starred: ann.is_some_and(|a| a.starred),
+            }
+        })
+        .collect();
+
+    AiVisualMapResponse {
+        points,
+        edges,
+        total_candidates: base.total_candidates,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    }
 }
 
 /// Computes a deterministic 2D semantic constellation map via pure-Rust Power-Iteration PCA,
@@ -1136,89 +1451,106 @@ pub fn compute_visual_map(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let mut candidates = load_normalized_candidates(store, &req.modalities, &req.folders)?;
-    let total_candidates = candidates.len();
+    let map_key = MapCacheKey {
+        modalities: normalized_modalities_key(&req.modalities),
+        folders: normalized_folders_key(&req.folders),
+        limit,
+    };
 
-    if candidates.len() > limit {
-        // If focus_path exists beyond the truncation window, swap it into the last slot so it stays visible.
+    let (pm, generation) = load_primary_matrix_cached(store)?;
+    let annotations = store.load_annotations_cached()?;
+
+    // Fast path: reuse cached 2D PCA base coordinates & flat matrix (zero SQLite, zero PCA!).
+    let cached_base: Option<Arc<CachedVisualMapBase>> = {
+        let mut cache = store.read_cache.lock();
+        cache.ensure_generation(generation);
+        cache
+            .analytics
+            .as_ref()
+            .and_then(|ac| ac.visual_maps.get(&map_key))
+            .map(Arc::clone)
+    };
+
+    if let Some(base) = cached_base {
+        let focus_missing_due_to_truncation = focus_path.is_some_and(|fp| {
+            base.total_candidates > limit && !base.path_to_idx.contains_key(fp)
+        });
+        if !focus_missing_due_to_truncation {
+            let focus_idx = focus_path.and_then(|fp| base.path_to_idx.get(fp).copied());
+            return Ok(build_visual_map_response_from_base(
+                &base,
+                focus_idx,
+                neighbor_k,
+                &annotations,
+                start,
+            ));
+        }
+    }
+
+    // Collect scoped indices from the flat cached primary matrix (zero deep matrix clone!).
+    let dim = pm.dim;
+    let mut scoped_indices: Vec<usize> = Vec::with_capacity(pm.items.len());
+    for (idx, item) in pm.items.iter().enumerate() {
+        if matches_scope(&item.path, item.modality, &req.modalities, &req.folders) {
+            scoped_indices.push(idx);
+        }
+    }
+    let total_candidates = scoped_indices.len();
+    let mut swapped_focus = false;
+
+    if scoped_indices.len() > limit {
         if let Some(fp) = focus_path
-            && let Some(pos) = candidates.iter().position(|(f, _)| f.path == fp)
+            && let Some(pos) = scoped_indices.iter().position(|&i| pm.items[i].path == fp)
             && pos >= limit
         {
-            candidates.swap(limit - 1, pos);
+            scoped_indices.swap(limit - 1, pos);
+            swapped_focus = true;
         }
-        candidates.truncate(limit);
+        scoped_indices.truncate(limit);
     }
 
-    let vec_refs: Vec<Vec<f32>> = candidates.iter().map(|(_, v)| v.clone()).collect();
-    let coords = compute_pca_2d(&vec_refs);
+    let n = scoped_indices.len();
+    let mut items = Vec::with_capacity(n);
+    let mut flat_matrix = Vec::with_capacity(n * dim);
+    let mut path_to_idx = HashMap::with_capacity(n);
+    let mut parent_folders = Vec::with_capacity(n);
 
-    let focus_idx = focus_path.and_then(|fp| candidates.iter().position(|(f, _)| f.path == fp));
-
-    let mut sims_to_focus: Vec<Option<f32>> = vec![None; candidates.len()];
-    let mut edges: Vec<AiVisualMapEdge> = Vec::new();
-    if let Some(fi) = focus_idx {
-        let fv = &candidates[fi].1;
-        let mut neighbors: Vec<(usize, f32)> = Vec::with_capacity(candidates.len());
-        for (i, (_, v)) in candidates.iter().enumerate() {
-            if i == fi {
-                sims_to_focus[i] = Some(1.0);
-                continue;
-            }
-            let sim = dot_f32(fv, v).clamp(-1.0, 1.0);
-            sims_to_focus[i] = Some(sim);
-            neighbors.push((i, sim));
-        }
-        neighbors.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        neighbors.truncate(neighbor_k);
-
-        let src_path = candidates[fi].0.path.clone();
-        for (ni, sim) in neighbors {
-            edges.push(AiVisualMapEdge {
-                source_path: src_path.clone(),
-                target_path: candidates[ni].0.path.clone(),
-                similarity: sim,
-            });
-        }
+    for (out_idx, &src_idx) in scoped_indices.iter().enumerate() {
+        let f = pm.items[src_idx].clone();
+        path_to_idx.insert(f.path.clone(), out_idx);
+        let (folder, _) = parent_folder(&f.path);
+        parent_folders.push(folder);
+        items.push(f);
+        flat_matrix.extend_from_slice(&pm.flat_matrix[src_idx * dim..(src_idx + 1) * dim]);
     }
 
-    let annotations = store.load_annotations_map()?;
-    let points: Vec<AiVisualMapPoint> = candidates
-        .into_iter()
-        .zip(coords)
-        .zip(sims_to_focus)
-        .map(|(((f, _), (x, y)), sim)| {
-            let (folder, _) = parent_folder(&f.path);
-            let primary_hex = f.dominant_colors.first().map(|c| c.hex.clone());
-            let ann = annotations.get(&f.path);
-            AiVisualMapPoint {
-                path: f.path,
-                filename: f.filename,
-                modality: f.modality,
-                x,
-                y,
-                primary_hex,
-                dominant_colors: f.dominant_colors,
-                folder,
-                modified_ts: f.mtime,
-                size_bytes: f.size,
-                width: f.width,
-                height: f.height,
-                excerpt: f.excerpt,
-                similarity_to_focus: sim,
-                tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
-                note: ann.and_then(|a| a.note.clone()),
-                starred: ann.is_some_and(|a| a.starred),
-            }
-        })
-        .collect();
+    let coords = compute_pca_2d_flat(&flat_matrix, n, dim);
+    let focus_idx = focus_path.and_then(|fp| path_to_idx.get(fp).copied());
 
-    Ok(AiVisualMapResponse {
-        points,
-        edges,
+    let base = Arc::new(CachedVisualMapBase {
         total_candidates,
-        elapsed_ms: start.elapsed().as_millis() as u64,
-    })
+        items,
+        flat_matrix,
+        dim,
+        coords,
+        path_to_idx,
+        parent_folders,
+    });
+    let response =
+        build_visual_map_response_from_base(&base, focus_idx, neighbor_k, &annotations, start);
+
+    if !swapped_focus {
+        let mut cache = store.read_cache.lock();
+        if cache.generation == Some(generation) {
+            cache
+                .analytics
+                .get_or_insert_with(Default::default)
+                .visual_maps
+                .insert(map_key, base);
+        }
+    }
+
+    Ok(response)
 }
 
 #[cfg(test)]
