@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AI_CRAFT_TAG_PRESETS,
   AI_MODALITY_LABELS,
   type AiSearchHit,
   type FileModality,
@@ -8,12 +9,19 @@ import {
 import { AI_MODALITY_COLORS } from '../types/aiVisual';
 import { useAiSingleThumbnail } from '../hooks/useAiThumbnails';
 import { formatBytes } from '../utils/veloQueryFilters';
+import { renderHighlightedText } from '../utils/aiHighlight';
 
 export type AiResultInspectorProps = {
   hit: AiSearchHit | null;
   selectedColorHex?: string | null;
+  highlightTerms?: readonly string[];
   onClose: () => void;
   onSelectColor: (hex: string) => void;
+  onSelectTag?: (tag: string) => void;
+  onSaveAnnotation?: (
+    path: string,
+    payload: { tags: string[]; note: string | null; starred: boolean },
+  ) => Promise<boolean | void> | boolean | void;
   onFindSimilar: (hit: AiSearchHit) => Promise<void> | void;
   onCopyImage?: (hit: AiSearchHit) => Promise<void> | void;
   onOpenHit: (hit: AiSearchHit) => Promise<void> | void;
@@ -105,8 +113,11 @@ function getFileExtension(filename: string): string {
 export function AiResultInspector({
   hit,
   selectedColorHex = null,
+  highlightTerms,
   onClose,
   onSelectColor,
+  onSelectTag,
+  onSaveAnnotation,
   onFindSimilar,
   onCopyImage,
   onOpenHit,
@@ -117,11 +128,204 @@ export function AiResultInspector({
   const thumbUrl = useAiSingleThumbnail(hit?.path ?? null, 512);
   const [copiedExcerpt, setCopiedExcerpt] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [tagInput, setTagInput] = useState('');
+  const [localTags, setLocalTags] = useState<string[]>(hit?.tags ?? []);
+  const [localStarred, setLocalStarred] = useState<boolean>(Boolean(hit?.starred));
+  const [noteDraft, setNoteDraft] = useState<string>(hit?.note ?? '');
+  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
 
+  const activePathRef = useRef<string | null>(hit?.path ?? null);
+  const hitPropRef = useRef<AiSearchHit | null>(hit);
+  hitPropRef.current = hit;
+  const lastSavedNoteRef = useRef<string | null>(hit?.note ?? null);
+  const latestDraftRef = useRef<{ tags: string[]; note: string; starred: boolean }>({
+    tags: hit?.tags ?? [],
+    note: hit?.note ?? '',
+    starred: Boolean(hit?.starred),
+  });
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveGenRef = useRef<number>(0);
+  const pendingSavesRef = useRef<number>(0);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  // Full reset ONLY when switching to a different file path (never wipe savedNotice on self-save echo).
   useEffect(() => {
+    const nextPath = hit?.path ?? null;
+    const nextTags = hit?.tags ?? [];
+    const nextNote = hit?.note ?? '';
+    const nextStarred = Boolean(hit?.starred);
+    saveGenRef.current += 1;
+    pendingSavesRef.current = 0;
+    activePathRef.current = nextPath;
+    lastSavedNoteRef.current = hit?.note ?? null;
+    latestDraftRef.current = { tags: nextTags, note: nextNote, starred: nextStarred };
     setCopiedExcerpt(false);
     setCopiedPath(false);
+    setTagInput('');
+    setLocalTags(nextTags);
+    setLocalStarred(nextStarred);
+    setNoteDraft(nextNote);
+    setIsSavingNote(false);
+    setSavedNotice(false);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hit?.path]);
+
+  // Sync external updates (e.g. batch tagging) for the same file ONLY when idle.
+  useEffect(() => {
+    if (!hit || pendingSavesRef.current > 0) return;
+    const propTags = hit.tags ?? [];
+    const propStarred = Boolean(hit.starred);
+    setLocalTags(propTags);
+    setLocalStarred(propStarred);
+    latestDraftRef.current.tags = propTags;
+    latestDraftRef.current.starred = propStarred;
+    const propNote = hit.note ?? '';
+    if (latestDraftRef.current.note === (lastSavedNoteRef.current ?? '')) {
+      setNoteDraft(propNote);
+      latestDraftRef.current.note = propNote;
+    }
+    lastSavedNoteRef.current = hit.note ?? null;
+  }, [hit]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const currentTags = localTags;
+  const currentStarred = localStarred;
+
+  const commitAnnotation = useCallback(
+    (next: { tags: string[]; note: string | null; starred: boolean }) => {
+      const targetPath = activePathRef.current;
+      if (!targetPath || !onSaveAnnotation) return;
+
+      const gen = saveGenRef.current;
+      // Optimistically advance latestDraftRef synchronously so back-to-back clicks / blur+click never clobber.
+      latestDraftRef.current = {
+        tags: next.tags,
+        note: next.note ?? '',
+        starred: next.starred,
+      };
+      setLocalTags(next.tags);
+      setLocalStarred(next.starred);
+      pendingSavesRef.current += 1;
+      setIsSavingNote(true);
+
+      const snapshot = {
+        tags: [...next.tags],
+        note: next.note,
+        starred: next.starred,
+      };
+
+      saveQueueRef.current = saveQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          let succeeded = false;
+          try {
+            const res = await onSaveAnnotation(targetPath, snapshot);
+            succeeded = res !== false;
+          } catch {
+            succeeded = false;
+          } finally {
+            if (saveGenRef.current === gen && activePathRef.current === targetPath) {
+              pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+              if (pendingSavesRef.current === 0) {
+                setIsSavingNote(false);
+              }
+              if (succeeded) {
+                lastSavedNoteRef.current = snapshot.note;
+                setSavedNotice(true);
+                if (noticeTimerRef.current !== null) {
+                  window.clearTimeout(noticeTimerRef.current);
+                }
+                noticeTimerRef.current = window.setTimeout(() => {
+                  setSavedNotice(false);
+                  noticeTimerRef.current = null;
+                }, 1400);
+              } else if (pendingSavesRef.current === 0) {
+                // Revert optimistic controls to persisted props on save failure.
+                const persisted = hitPropRef.current;
+                if (persisted && persisted.path === targetPath) {
+                  const fallbackTags = persisted.tags ?? [];
+                  const fallbackStarred = Boolean(persisted.starred);
+                  setLocalTags(fallbackTags);
+                  setLocalStarred(fallbackStarred);
+                  latestDraftRef.current = {
+                    tags: fallbackTags,
+                    note: latestDraftRef.current.note,
+                    starred: fallbackStarred,
+                  };
+                }
+              }
+            }
+          }
+        });
+    },
+    [onSaveAnnotation],
+  );
+
+  const handleAddTag = useCallback(
+    (raw: string) => {
+      const clean = raw.trim().replace(/^#+/, '').trim();
+      if (!clean || !activePathRef.current) return;
+      const draft = latestDraftRef.current;
+      if (draft.tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+        setTagInput('');
+        return;
+      }
+      setTagInput('');
+      commitAnnotation({
+        tags: [...draft.tags, clean],
+        note: draft.note.trim() || null,
+        starred: draft.starred,
+      });
+    },
+    [commitAnnotation],
+  );
+
+  const handleRemoveTag = useCallback(
+    (target: string) => {
+      if (!activePathRef.current) return;
+      const draft = latestDraftRef.current;
+      commitAnnotation({
+        tags: draft.tags.filter((t) => t !== target),
+        note: draft.note.trim() || null,
+        starred: draft.starred,
+      });
+    },
+    [commitAnnotation],
+  );
+
+  const handleToggleStar = useCallback(() => {
+    if (!activePathRef.current) return;
+    const draft = latestDraftRef.current;
+    commitAnnotation({
+      tags: draft.tags,
+      note: draft.note.trim() || null,
+      starred: !draft.starred,
+    });
+  }, [commitAnnotation]);
+
+  const handleSaveNote = useCallback(() => {
+    if (!activePathRef.current) return;
+    const draft = latestDraftRef.current;
+    const normalized = draft.note.trim() || null;
+    if (normalized === lastSavedNoteRef.current) return;
+    commitAnnotation({
+      tags: draft.tags,
+      note: normalized,
+      starred: draft.starred,
+    });
+  }, [commitAnnotation]);
 
   const confidence = useMemo(() => (hit ? computeConfidence(hit) : null), [hit]);
   const locationLabel = useMemo(() => (hit ? formatLocationLabel(hit) : null), [hit]);
@@ -163,18 +367,32 @@ export function AiResultInspector({
             aria-hidden="true"
           />
           <h3 className="velo-ai-inspector__title" title={hit.filename}>
-            {hit.filename}
+            {renderHighlightedText(hit.filename, highlightTerms)}
           </h3>
         </div>
-        <button
-          type="button"
-          className="velo-ai-clear-btn velo-ai-inspector__close"
-          onClick={onClose}
-          aria-label="关闭检查器"
-          title="关闭检查器 (Esc)"
-        >
-          ×
-        </button>
+        <div className="velo-ai-inspector__header-actions">
+          {onSaveAnnotation && (
+            <button
+              type="button"
+              className={`velo-ai-star-btn${currentStarred ? ' is-starred' : ''}`}
+              onClick={handleToggleStar}
+              aria-label={currentStarred ? '取消收藏' : '收藏素材'}
+              aria-pressed={currentStarred}
+              title={currentStarred ? '已收藏（点击取消）' : '加入收藏'}
+            >
+              {currentStarred ? '★' : '☆'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="velo-ai-clear-btn velo-ai-inspector__close"
+            onClick={onClose}
+            aria-label="关闭检查器"
+            title="关闭检查器 (Esc)"
+          >
+            ×
+          </button>
+        </div>
       </header>
 
       <div className="velo-ai-inspector__scroll">
@@ -341,6 +559,101 @@ export function AiResultInspector({
           </section>
         )}
 
+        {/* Custom Tags & Craft Note Card (Indexed immediately into CJK FTS5) */}
+        {onSaveAnnotation && (
+          <section className="velo-ai-inspector__card" aria-label="标签与工艺备注">
+            <div className="velo-ai-inspector__card-head">
+              <span className="velo-ai-inspector__card-title">标签与备注（秒搜生效）</span>
+              {savedNotice ? (
+                <span className="velo-ai-badge velo-ai-badge--ready">已入库</span>
+              ) : isSavingNote ? (
+                <span className="velo-ai-inspector__hint">保存中…</span>
+              ) : null}
+            </div>
+
+            {currentTags.length > 0 && (
+              <div className="velo-ai-inspector__tag-list">
+                {currentTags.map((tag) => (
+                  <span key={tag} className="velo-ai-tag-chip velo-ai-tag-chip--editable">
+                    <button
+                      type="button"
+                      className="velo-ai-tag-chip__label"
+                      onClick={() => onSelectTag?.(tag)}
+                      title={`按标签 #${tag} 筛选`}
+                    >
+                      #{tag}
+                    </button>
+                    <button
+                      type="button"
+                      className="velo-ai-tag-chip__remove"
+                      aria-label={`移除标签 ${tag}`}
+                      onClick={() => handleRemoveTag(tag)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="velo-ai-inspector__tag-input-row">
+              <input
+                type="text"
+                className="velo-ai-input velo-ai-inspector__tag-input"
+                aria-label="添加自定义标签"
+                placeholder="输入标签如 掐丝珐琅、SKU-A102 按回车"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddTag(tagInput);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="velo-btn velo-btn--secondary velo-btn--xs"
+                disabled={!tagInput.trim()}
+                onClick={() => handleAddTag(tagInput)}
+              >
+                添加
+              </button>
+            </div>
+
+            <div className="velo-ai-inspector__preset-tags">
+              {AI_CRAFT_TAG_PRESETS.filter(
+                (preset) => !currentTags.some((t) => t.toLowerCase() === preset.toLowerCase()),
+              )
+                .slice(0, 6)
+                .map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="velo-ai-preset-tag-btn"
+                    onClick={() => handleAddTag(preset)}
+                  >
+                    + {preset}
+                  </button>
+                ))}
+            </div>
+
+            <textarea
+              className="velo-ai-inspector__note-input"
+              aria-label="工艺与款号备注"
+              placeholder="补充款号、工艺（掐丝/烧蓝/滴油）、客户或用途备注，失焦自动保存并立刻可搜…"
+              rows={2}
+              value={noteDraft}
+              onChange={(e) => {
+                const val = e.target.value;
+                setNoteDraft(val);
+                latestDraftRef.current.note = val;
+              }}
+              onBlur={handleSaveNote}
+            />
+          </section>
+        )}
+
         {/* Copyable OCR / Document Excerpt Box */}
         {hit.excerpt && hit.excerpt.trim().length > 0 && (
           <section className="velo-ai-inspector__card" aria-label="文本与 OCR 摘录">
@@ -356,7 +669,9 @@ export function AiResultInspector({
                 {copiedExcerpt ? '已复制' : '复制文字'}
               </button>
             </div>
-            <p className="velo-ai-inspector__excerpt">{hit.excerpt}</p>
+            <p className="velo-ai-inspector__excerpt">
+              {renderHighlightedText(hit.excerpt, highlightTerms)}
+            </p>
           </section>
         )}
 

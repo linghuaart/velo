@@ -77,6 +77,7 @@ pub struct AiConfig {
     pub code_folders: Vec<String>,
     pub enable_ocr: bool,
     pub enable_media_audio_video: bool,
+    pub auto_watch_folders: bool,
     pub mrl_dim: u16,
     pub idle_unload_secs: u64,
 }
@@ -92,6 +93,7 @@ impl Default for AiConfig {
             code_folders: Vec::new(),
             enable_ocr: true,
             enable_media_audio_video: true,
+            auto_watch_folders: true,
             mrl_dim: 768,
             idle_unload_secs: 120,
         }
@@ -129,6 +131,8 @@ pub struct AiSearchRequest {
     pub similar_to_path: Option<String>,
     pub query_image_base64: Option<String>,
     pub code_only: bool,
+    pub tag: Option<String>,
+    pub starred_only: bool,
     pub mrl_dim: Option<u16>,
     pub limit: usize,
 }
@@ -144,6 +148,8 @@ impl Default for AiSearchRequest {
             similar_to_path: None,
             query_image_base64: None,
             code_only: false,
+            tag: None,
+            starred_only: false,
             mrl_dim: None,
             limit: 50,
         }
@@ -167,17 +173,42 @@ pub struct AiSearchHit {
     pub size_bytes: u64,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiSearchResponse {
     pub hits: Vec<AiSearchHit>,
+    #[serde(default)]
+    pub strong_count: usize,
+    #[serde(default)]
+    pub matched_terms: Vec<String>,
     pub elapsed_ms: u64,
     pub embed_ms: u64,
     pub search_ms: u64,
     pub used_semantic: bool,
     pub used_keyword: bool,
     pub total_vectors: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FileAnnotation {
+    pub path: String,
+    pub tags: Vec<String>,
+    pub note: Option<String>,
+    pub starred: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -215,6 +246,8 @@ pub struct AiBrowseRequest {
     pub folders: Vec<String>,
     pub color_hex: Option<String>,
     pub color_tolerance: Option<f32>,
+    pub tag: Option<String>,
+    pub starred_only: bool,
     pub sort: AiBrowseSort,
     pub offset: usize,
     pub limit: usize,
@@ -227,6 +260,8 @@ impl Default for AiBrowseRequest {
             folders: Vec::new(),
             color_hex: None,
             color_tolerance: None,
+            tag: None,
+            starred_only: false,
             sort: AiBrowseSort::Recent,
             offset: 0,
             limit: 60,
@@ -285,6 +320,10 @@ pub struct AiLibraryInsights {
     pub color_cloud: Vec<ColorCloudItem>,
     pub subfolders: Vec<SubfolderCount>,
     pub recent_failures: Vec<FailedFileItem>,
+    #[serde(default)]
+    pub top_tags: Vec<TagCount>,
+    #[serde(default)]
+    pub starred_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -340,6 +379,12 @@ pub struct AiVisualMapPoint {
     pub height: Option<u32>,
     pub excerpt: Option<String>,
     pub similarity_to_focus: Option<f32>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

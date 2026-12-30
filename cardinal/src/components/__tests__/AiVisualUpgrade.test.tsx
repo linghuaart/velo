@@ -713,4 +713,241 @@ describe('useAiModule visual studio IPC wiring & lazy default-OFF guard', () => 
     expect(result.current.clustersResponse?.clusters).toHaveLength(1);
     expect(result.current.visualMapResponse?.points).toHaveLength(2);
   });
+
+  it('folds weak semantic matches, highlights matched terms, saves inspector annotations, and opens side-by-side compare modal', async () => {
+    const handlers = createBaseHandlers();
+    const onSaveAnnotation = vi.fn();
+    const onBatchAddTag = vi.fn().mockResolvedValue(2);
+
+    const searchWithWeakTail = {
+      hits: sampleHits,
+      strong_count: 1,
+      matched_terms: ['hairpin', '发簪'],
+      elapsed_ms: 14,
+      embed_ms: 9,
+      search_ms: 5,
+      used_semantic: true,
+      used_keyword: true,
+      total_vectors: 100,
+    };
+
+    const { container } = render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={searchWithWeakTail}
+        browseResponse={sampleBrowseResponse}
+        insights={{
+          ...sampleInsights,
+          top_tags: [{ tag: '掐丝珐琅', count: 5 }],
+          starred_count: 2,
+        }}
+        isSearching={false}
+        initialQuery="发簪"
+        onSaveAnnotation={onSaveAnnotation}
+        onBatchAddTag={onBatchAddTag}
+        {...handlers}
+      />,
+    );
+
+    // 1. Weak-match folding: initially shows only 1 strong hit + fold button
+    expect(screen.getAllByTestId('ai-gallery-card')).toHaveLength(1);
+    const foldBtn = screen.getByTestId('ai-weak-fold-btn');
+    expect(foldBtn).toHaveTextContent('展开 1 条弱相关结果');
+
+    // Matched term highlighted via <mark>
+    const marks = container.querySelectorAll('mark.velo-ai-highlight');
+    expect(marks.length).toBeGreaterThan(0);
+
+    // Expand weak tail -> 2 cards visible
+    fireEvent.click(foldBtn);
+    expect(screen.getAllByTestId('ai-gallery-card')).toHaveLength(2);
+
+    // 2. Open Inspector, toggle star & add craft tag back-to-back -> serialized queue preserves star!
+    fireEvent.click(screen.getAllByTestId('ai-gallery-card')[0]);
+    expect(screen.getByTestId('ai-inspector-pane')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('收藏素材'));
+    const tagInput = screen.getByLabelText('添加自定义标签');
+    fireEvent.change(tagInput, { target: { value: 'SKU-A102' } });
+    fireEvent.keyDown(tagInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(onSaveAnnotation).toHaveBeenNthCalledWith(1, sampleHits[0].path, {
+        tags: [],
+        note: null,
+        starred: true,
+      });
+      expect(onSaveAnnotation).toHaveBeenNthCalledWith(2, sampleHits[0].path, {
+        tags: ['SKU-A102'],
+        note: null,
+        starred: true,
+      });
+    });
+
+    // 3. Multi-select 2 cards -> Batch bar -> Batch tag + Side-by-Side Compare Modal
+    fireEvent.click(screen.getByLabelText(`多选 ${sampleHits[0].filename}`));
+    fireEvent.click(screen.getByLabelText(`多选 ${sampleHits[1].filename}`));
+    expect(screen.getByTestId('ai-batch-bar')).toHaveTextContent('已选 2 项');
+
+    const batchTagInput = screen.getByLabelText('批量添加标签');
+    fireEvent.change(batchTagInput, { target: { value: '2026新品' } });
+    fireEvent.click(screen.getByRole('button', { name: '打标签' }));
+    await waitFor(() => {
+      expect(onBatchAddTag).toHaveBeenCalledWith(
+        [sampleHits[0].path, sampleHits[1].path],
+        '2026新品',
+      );
+    });
+
+    // Open side-by-side compare modal: Space / ArrowDown must NOT bleed through,
+    // and Escape closes ONLY the compare modal while keeping Inspector open.
+    fireEvent.click(screen.getByRole('button', { name: /并排对比/ }));
+    expect(screen.getByTestId('ai-compare-modal')).toBeInTheDocument();
+
+    handlers.onQuickLook.mockClear();
+    fireEvent.keyDown(window, { key: ' ' });
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(handlers.onQuickLook).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('ai-compare-modal')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ai-inspector-pane')).toBeInTheDocument();
+  });
+
+  it('blurs & saves unsaved inspector note on Escape, does not show saved badge on failure, and keeps arrow nav within visibleHits', async () => {
+    const handlers = createBaseHandlers();
+    const onSaveAnnotation = vi.fn().mockResolvedValue(true);
+
+    const searchWithWeakTail: AiSearchResponse = {
+      hits: sampleHits,
+      strong_count: 1,
+      matched_terms: ['hairpin'],
+      elapsed_ms: 10,
+      embed_ms: 5,
+      search_ms: 5,
+      used_semantic: true,
+      used_keyword: false,
+      total_vectors: 100,
+    };
+
+    render(
+      <AiWorkbenchShell
+        config={enabledConfig}
+        status={readyStatus}
+        searchResponse={searchWithWeakTail}
+        browseResponse={sampleBrowseResponse}
+        insights={sampleInsights}
+        isSearching={false}
+        initialQuery="hairpin"
+        onSaveAnnotation={onSaveAnnotation}
+        {...handlers}
+      />,
+    );
+
+    // Select the single visible strong hit; ArrowRight must wrap within visibleHits (never select folded quote.pdf).
+    fireEvent.click(screen.getAllByTestId('ai-gallery-card')[0]);
+    expect(screen.getByTestId('ai-inspector-pane')).toHaveTextContent('hairpin-blue.webp');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(screen.getByTestId('ai-inspector-pane')).toHaveTextContent('hairpin-blue.webp');
+
+    // Type note, press Escape while focused -> blurs textarea (triggers save) & keeps Inspector open!
+    const noteBox = screen.getByLabelText('工艺与款号备注') as HTMLTextAreaElement;
+    noteBox.focus();
+    fireEvent.change(noteBox, { target: { value: '蓝釉蝴蝶款' } });
+    fireEvent.keyDown(noteBox, { key: 'Escape' });
+    expect(screen.getByTestId('ai-inspector-pane')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(onSaveAnnotation).toHaveBeenCalledWith(sampleHits[0].path, {
+        tags: [],
+        note: '蓝釉蝴蝶款',
+        starred: false,
+      });
+      expect(screen.getByText('已入库')).toBeInTheDocument();
+    });
+
+    // Second Escape (now unfocused) closes Inspector cleanly.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('ai-inspector-pane')).not.toBeInTheDocument();
+
+    // Failed save (returning false) must NOT show "已入库" and reverts optimistic star.
+    onSaveAnnotation.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getAllByTestId('ai-gallery-card')[0]);
+    fireEvent.click(screen.getByLabelText('收藏素材'));
+    await waitFor(() => {
+      expect(onSaveAnnotation).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByText('已入库')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('收藏素材')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('syncs setAnnotation and batchAddTag across clustersResponse and visualMapResponse', async () => {
+    window.localStorage.setItem(AI_LOCAL_STORAGE_ENABLED_KEY, 'true');
+    mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case 'ai_get_config':
+          return Promise.resolve(enabledConfig);
+        case 'ai_get_status':
+          return Promise.resolve(readyStatus);
+        case 'ai_get_similar_clusters':
+          return Promise.resolve(sampleClusters);
+        case 'ai_get_visual_map':
+          return Promise.resolve(sampleMap);
+        case 'ai_get_library_insights':
+          return Promise.resolve(sampleInsights);
+        case 'ai_set_annotation':
+          return Promise.resolve({
+            path: args?.path,
+            tags: args?.tags,
+            note: args?.note,
+            starred: args?.starred,
+            updated_at: 1700009999,
+          });
+        case 'ai_batch_add_tag':
+          return Promise.resolve(1);
+        default:
+          return Promise.resolve(null);
+      }
+    });
+
+    const { result } = renderHook(() => useAiModule());
+    await waitFor(() => expect(result.current.status?.enabled).toBe(true));
+
+    await act(async () => {
+      await result.current.getSimilarClusters({ threshold: 0.82, modalities: [], folders: [] });
+      await result.current.getVisualMap({ limit: 600, modalities: [], folders: [] });
+    });
+
+    await act(async () => {
+      await result.current.setAnnotation(sampleHits[0].path, {
+        tags: ['掐丝珐琅'],
+        note: '主推样品',
+        starred: true,
+      });
+    });
+
+    expect(result.current.clustersResponse?.clusters[0].members[0]).toEqual(
+      expect.objectContaining({
+        tags: ['掐丝珐琅'],
+        note: '主推样品',
+        starred: true,
+      }),
+    );
+    expect(result.current.visualMapResponse?.points[0]).toEqual(
+      expect.objectContaining({
+        tags: ['掐丝珐琅'],
+        note: '主推样品',
+        starred: true,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.batchAddTag([sampleHits[0].path], '爆款');
+    });
+
+    expect(result.current.clustersResponse?.clusters[0].members[0].tags).toEqual([
+      '掐丝珐琅',
+      '爆款',
+    ]);
+    expect(result.current.visualMapResponse?.points[0].tags).toEqual(['掐丝珐琅', '爆款']);
+  });
 });

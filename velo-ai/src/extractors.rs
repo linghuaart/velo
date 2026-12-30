@@ -227,9 +227,8 @@ pub fn classify_path(path: &Path, code_folders: &[String]) -> Option<FileModalit
             }
         }
 
-        "txt" | "md" | "markdown" | "rtf" | "docx" | "xlsx" | "pptx" | "csv" | "tsv" | "odt" => {
-            Some(FileModality::Document)
-        }
+        "txt" | "md" | "markdown" | "rtf" | "doc" | "docx" | "xlsx" | "pptx" | "csv" | "tsv"
+        | "odt" => Some(FileModality::Document),
 
         _ => None,
     }

@@ -20,11 +20,16 @@ export type AiLibraryOverviewProps = {
   selectedModalities: readonly FileModality[];
   selectedColorHex: string | null;
   selectedFolder: string | null;
+  selectedTag?: string | null;
+  starredOnly?: boolean;
+  autoWatchEnabled?: boolean;
   isLoading?: boolean;
   isRetrying?: boolean;
   onToggleModality: (modality: FileModality) => void;
   onSelectColor: (hex: string | null) => void;
   onSelectFolder: (folder: string | null) => void;
+  onSelectTag?: (tag: string | null) => void;
+  onToggleStarredOnly?: () => void;
   onPauseIndex?: () => Promise<void> | void;
   onResumeIndex?: () => Promise<void> | void;
   onRetryFailed?: () => Promise<void> | void;
@@ -69,11 +74,16 @@ export function AiLibraryOverview({
   selectedModalities,
   selectedColorHex,
   selectedFolder,
+  selectedTag = null,
+  starredOnly = false,
+  autoWatchEnabled = false,
   isLoading = false,
   isRetrying = false,
   onToggleModality,
   onSelectColor,
   onSelectFolder,
+  onSelectTag,
+  onToggleStarredOnly,
   onPauseIndex,
   onResumeIndex,
   onRetryFailed,
@@ -125,6 +135,8 @@ export function AiLibraryOverview({
   const vectorCount = insights?.vector_count ?? status?.stats.vector_count ?? 0;
   const topSubfolders = (insights?.subfolders ?? []).slice(0, 10);
   const colorCloud = insights?.color_cloud ?? [];
+  const topTags = (insights?.top_tags ?? []).slice(0, 12);
+  const starredCount = insights?.starred_count ?? 0;
 
   const rootClassName = ['velo-ai-overview', className].filter(Boolean).join(' ');
 
@@ -142,6 +154,15 @@ export function AiLibraryOverview({
             <strong>{vectorCount.toLocaleString()}</strong>
             <span className="velo-ai-overview__stat-label">向量</span>
           </span>
+          {autoWatchEnabled && (
+            <span
+              className="velo-ai-badge velo-ai-badge--ready"
+              title="目录新增或修改文件后会自动静默增量同步"
+            >
+              <span className="velo-ai-badge__dot" aria-hidden="true" />
+              自动同步
+            </span>
+          )}
           {isLoading && <span className="velo-ai-overview__loading">更新中…</span>}
         </div>
 
@@ -407,6 +428,50 @@ export function AiLibraryOverview({
                 </button>
               );
             })}
+          </div>
+        </div>
+      )}
+      {/* Row 5: Starred Collection & Custom Tags */}
+      {(starredCount > 0 || topTags.length > 0 || starredOnly || selectedTag) && (
+        <div className="velo-ai-overview__row" role="group" aria-label="收藏与标签筛选">
+          <span className="velo-ai-overview__row-label">标签收藏</span>
+          <div className="velo-ai-pills velo-ai-overview__folders">
+            {onToggleStarredOnly && (
+              <button
+                type="button"
+                className={`velo-ai-pill velo-ai-star-pill${starredOnly ? ' is-active' : ''}`}
+                aria-pressed={starredOnly}
+                onClick={onToggleStarredOnly}
+              >
+                ★ 收藏{starredCount > 0 ? ` (${starredCount})` : ''}
+              </button>
+            )}
+            {topTags.map((item) => {
+              const active =
+                selectedTag !== null &&
+                selectedTag.toLowerCase() === item.tag.toLowerCase();
+              return (
+                <button
+                  key={item.tag}
+                  type="button"
+                  className={`velo-ai-pill velo-ai-folder-pill${active ? ' is-active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => onSelectTag?.(active ? null : item.tag)}
+                >
+                  <span>#{item.tag}</span>
+                  <span className="velo-ai-folder-pill__count">{item.count}</span>
+                </button>
+              );
+            })}
+            {selectedTag && onSelectTag && (
+              <button
+                type="button"
+                className="velo-ai-pill velo-ai-overview__compact-btn"
+                onClick={() => onSelectTag(null)}
+              >
+                清除标签
+              </button>
+            )}
           </div>
         </div>
       )}

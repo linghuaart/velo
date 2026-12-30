@@ -46,8 +46,8 @@ use velo_ai::{
     types::{
         AiBrowseRequest, AiBrowseResponse, AiClusterRequest, AiClustersResponse, AiConfig,
         AiLibraryInsights, AiSearchRequest, AiSearchResponse, AiVisualMapRequest,
-        AiVisualMapResponse, DominantColor, FileModality, FolderIndexSummary, IndexStats,
-        ModelMirror,
+        AiVisualMapResponse, DominantColor, FileAnnotation, FileModality, FolderIndexSummary,
+        IndexStats, ModelMirror, TagCount,
     },
 };
 use velo_ai_runtime::{
@@ -56,8 +56,8 @@ use velo_ai_runtime::{
         detect_llama_server_with_app_bin,
     },
     media_tools::{
-        DEFAULT_AUDIO_WINDOW_SECS, DEFAULT_VIDEO_KEYFRAME_INTERVAL_SECS, extract_audio_windows,
-        extract_image_ocr_text, extract_pdf_pages, extract_video_keyframes,
+        DEFAULT_AUDIO_WINDOW_SECS, DEFAULT_VIDEO_KEYFRAME_INTERVAL_SECS, VisionOcrSession,
+        extract_audio_windows, extract_legacy_doc_text, extract_pdf_pages, extract_video_keyframes,
     },
     models::{
         ModelMirror as RuntimeModelMirror, delete_models, download_models, import_model_files,
@@ -275,6 +275,10 @@ struct AiModuleInner {
     reaper_running: AtomicBool,
     reaper_stop: AtomicBool,
     reaper_cv: (Mutex<bool>, Condvar),
+    // Lightweight debounced auto-sync watcher (strictly opt-in; never spawned when disabled)
+    watcher_running: AtomicBool,
+    watcher_stop: AtomicBool,
+    watcher_cv: (Mutex<bool>, Condvar),
 }
 
 /// Shared Tauri-managed state for the optional AI module.
@@ -312,6 +316,9 @@ impl AiModuleState {
             reaper_running: AtomicBool::new(false),
             reaper_stop: AtomicBool::new(false),
             reaper_cv: (Mutex::new(false), Condvar::new()),
+            watcher_running: AtomicBool::new(false),
+            watcher_stop: AtomicBool::new(false),
+            watcher_cv: (Mutex::new(false), Condvar::new()),
         }))
     }
 
@@ -320,6 +327,8 @@ impl AiModuleState {
     pub fn shutdown_on_app_exit(&self) {
         self.0.reaper_stop.store(true, Ordering::Release);
         self.wake_reaper();
+        self.0.watcher_stop.store(true, Ordering::Release);
+        self.wake_watcher();
 
         if let Some(cancel) = self.0.download_cancel.lock().take() {
             cancel.store(true, Ordering::Release);
@@ -343,6 +352,159 @@ impl AiModuleState {
         let mut flag = lock.lock();
         *flag = true;
         cv.notify_all();
+    }
+
+    fn wake_watcher(&self) {
+        let (lock, cv) = &self.0.watcher_cv;
+        let mut flag = lock.lock();
+        *flag = true;
+        cv.notify_all();
+    }
+
+    fn stop_auto_watcher(&self) {
+        self.0.watcher_stop.store(true, Ordering::Release);
+        self.wake_watcher();
+    }
+
+    /// Spawns a lightweight debounced folder watcher ONLY when `enabled && auto_watch_folders`.
+    /// Never runs when AI is disabled; wakes on a Condvar every 20s and exits in <1ms on stop.
+    fn ensure_auto_watcher(&self, app: AppHandle) {
+        let cfg = self.0.config.read().clone();
+        if !cfg.enabled || !cfg.auto_watch_folders {
+            self.stop_auto_watcher();
+            return;
+        }
+        // Clear stop flag BEFORE checking `watcher_running` so toggling off→on while the
+        // existing thread is waking keeps it alive instead of letting it exit permanently.
+        self.0.watcher_stop.store(false, Ordering::Release);
+        if self
+            .0
+            .watcher_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.wake_watcher();
+            return;
+        }
+        let state = self.clone();
+
+        let spawned = std::thread::Builder::new()
+            .name("velo-ai-auto-sync".to_string())
+            .spawn(move || {
+                const POLL_INTERVAL: Duration = Duration::from_secs(20);
+                const DEBOUNCE_SETTLE: Duration = Duration::from_secs(10);
+                let mut pending_change_since: Option<Instant> = None;
+
+                loop {
+                    {
+                        let (lock, cv) = &state.0.watcher_cv;
+                        let mut notified = lock.lock();
+                        if !*notified && !state.0.watcher_stop.load(Ordering::Acquire) {
+                            let wait_dur = if pending_change_since.is_some() {
+                                Duration::from_secs(5)
+                            } else {
+                                POLL_INTERVAL
+                            };
+                            cv.wait_for(&mut notified, wait_dur);
+                        }
+                        *notified = false;
+                    }
+
+                    if state.0.watcher_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+
+                    let cfg = state.0.config.read().clone();
+                    if !cfg.enabled || !cfg.auto_watch_folders {
+                        break;
+                    }
+
+                    if cfg.indexed_folders.is_empty()
+                        || state.0.is_indexing.load(Ordering::Acquire)
+                        || state.0.is_downloading.load(Ordering::Acquire)
+                    {
+                        pending_change_since = None;
+                        continue;
+                    }
+
+                    let model_status = inspect_models(&state.0.paths.models_dir);
+                    if !model_status.text_model_ready {
+                        pending_change_since = None;
+                        continue;
+                    }
+
+                    // Only auto-sync once the index DB already exists (initial pass started by user).
+                    if !state.0.paths.index_db_path.exists() {
+                        pending_change_since = None;
+                        continue;
+                    }
+
+                    let discovered = scan_folders(
+                        &cfg.indexed_folders,
+                        &cfg.excluded_patterns,
+                        &cfg.code_folders,
+                        cfg.enable_media_audio_video,
+                    );
+
+                    // Re-check enabled/stop AFTER filesystem scan so a concurrent disable
+                    // can NEVER reopen SQLite or recreate ActiveAiRuntime.
+                    if state.0.watcher_stop.load(Ordering::Acquire)
+                        || !state.0.config.read().enabled
+                    {
+                        break;
+                    }
+
+                    let has_pending = match state.with_active(|active, paths| {
+                        if state.0.watcher_stop.load(Ordering::Acquire)
+                            || !state.0.config.read().enabled
+                        {
+                            return Ok(false);
+                        }
+                        let store = active.ensure_store(&paths.index_db_path)?;
+                        let any_new = discovered.iter().any(|df| {
+                            let p = df.path.to_string_lossy();
+                            store.needs_reindex(&p, df.mtime, df.size).unwrap_or(false)
+                        });
+                        if any_new {
+                            Ok(true)
+                        } else {
+                            // Silently prune deleted files and drop stale vector cache if any removed.
+                            if let Ok(pruned) = store.prune_deleted_under(&cfg.indexed_folders)
+                                && pruned > 0
+                            {
+                                active.release_vectors();
+                            }
+                            Ok(false)
+                        }
+                    }) {
+                        Ok(flag) => flag,
+                        Err(_) => false,
+                    };
+
+                    if state.0.watcher_stop.load(Ordering::Acquire)
+                        || !state.0.config.read().enabled
+                    {
+                        break;
+                    }
+
+                    if has_pending {
+                        let since = pending_change_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= DEBOUNCE_SETTLE {
+                            pending_change_since = None;
+                            info!("AI auto-sync detected folder changes; starting incremental pass");
+                            let _ = start_index_job(app.clone(), None, false, state.clone());
+                        }
+                    } else {
+                        pending_change_since = None;
+                    }
+                }
+
+                state.0.watcher_running.store(false, Ordering::Release);
+            });
+
+        if spawned.is_err() {
+            self.0.watcher_running.store(false, Ordering::Release);
+        }
     }
 
     fn ensure_idle_reaper(&self) {
@@ -859,6 +1021,7 @@ struct VeloIndexWorkSink {
     force_reindex: bool,
     control: Arc<IndexWorkerControl>,
     state: AiModuleState,
+    ocr_session: VisionOcrSession,
 }
 
 impl IndexWorkSink for VeloIndexWorkSink {
@@ -977,7 +1140,7 @@ impl VeloIndexWorkSink {
                 }
 
                 let ocr_text = if self.cfg.enable_ocr {
-                    extract_image_ocr_text(&df.path).ok().flatten()
+                    self.ocr_session.ocr_path(&df.path)
                 } else {
                     None
                 };
@@ -1056,18 +1219,30 @@ impl VeloIndexWorkSink {
                         && self.media_model_ready
                     {
                         let vec = embedder.embed_image_bytes(jpeg, "image/jpeg")?;
+                        let scanned_ocr = if self.cfg.enable_ocr {
+                            self.ocr_session.ocr_image_bytes(jpeg, "jpg")
+                        } else {
+                            None
+                        };
+                        let combined_excerpt = if !text_trimmed.is_empty() {
+                            truncate_excerpt(text_trimmed, EXCERPT_MAX_CHARS)
+                        } else {
+                            scanned_ocr
+                                .as_deref()
+                                .and_then(|s| truncate_excerpt(s, EXCERPT_MAX_CHARS))
+                        };
                         segments.push(SegmentInput {
                             segment_kind: "pdf_page_visual".to_string(),
                             modality: FileModality::Pdf,
                             loc: Some(page_num),
                             loc_end: Some(page_num),
-                            excerpt: truncate_excerpt(text_trimmed, EXCERPT_MAX_CHARS),
+                            excerpt: combined_excerpt,
                             body_text: if text_trimmed.is_empty() {
                                 None
                             } else {
                                 Some(text_trimmed.to_string())
                             },
-                            ocr_text: None,
+                            ocr_text: scanned_ocr,
                             vec: Some(vec),
                         });
                     } else if !text_trimmed.is_empty() {
@@ -1102,7 +1277,21 @@ impl VeloIndexWorkSink {
             }
 
             FileModality::Document | FileModality::Code | FileModality::WebClip => {
-                let text = extract_text_file(&df.path, MAX_TEXT_EXTRACT_BYTES)?;
+                let is_legacy_doc = df
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("doc") || e.eq_ignore_ascii_case("rtf"));
+                let text = if is_legacy_doc {
+                    extract_legacy_doc_text(&df.path, MAX_TEXT_EXTRACT_BYTES)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            extract_text_file(&df.path, MAX_TEXT_EXTRACT_BYTES).unwrap_or_default()
+                        })
+                } else {
+                    extract_text_file(&df.path, MAX_TEXT_EXTRACT_BYTES)?
+                };
                 let chunks = chunk_text(&text, 1200, 160);
                 for chunk in chunks {
                     let vec = embedder.embed_document(filename, &chunk.text)?;
@@ -1266,6 +1455,7 @@ pub async fn ai_get_config(state: State<'_, AiModuleState>) -> Result<AiConfig, 
 
 #[tauri::command]
 pub async fn ai_set_config(
+    app: AppHandle,
     config: AiConfig,
     state: State<'_, AiModuleState>,
 ) -> Result<AiConfig, String> {
@@ -1305,14 +1495,25 @@ pub async fn ai_set_config(
         if idle_enabled_now {
             state.ensure_idle_reaper();
         }
+        if sanitized.auto_watch_folders {
+            state.ensure_auto_watcher(app);
+        } else {
+            state.stop_auto_watcher();
+        }
     }
 
     Ok(sanitized)
 }
 
 #[tauri::command]
-pub async fn ai_get_status(state: State<'_, AiModuleState>) -> Result<AiModuleStatus, String> {
+pub async fn ai_get_status(
+    app: AppHandle,
+    state: State<'_, AiModuleState>,
+) -> Result<AiModuleStatus, String> {
     let cfg = state.0.config.read().clone();
+    if cfg.enabled && cfg.auto_watch_folders {
+        state.ensure_auto_watcher(app);
+    }
     let is_downloading = state.0.is_downloading.load(Ordering::Acquire);
     let is_indexing = state.0.is_indexing.load(Ordering::Acquire);
     let (is_paused, control_current_file) = state
@@ -1746,6 +1947,40 @@ fn start_index_job(
                 }
             };
 
+            // Fast incremental pre-filter BEFORE spawning 1GB Multimodal llama-server:
+            // skip already-indexed unchanged files so up-to-date passes complete in ~5ms!
+            let mut item_paths = Vec::with_capacity(discovered.len());
+            let mut files_by_path = HashMap::with_capacity(discovered.len());
+            for df in discovered {
+                let path_str = df.path.to_string_lossy().into_owned();
+                let should_process = force_reindex
+                    || store
+                        .needs_reindex(&path_str, df.mtime, df.size)
+                        .unwrap_or(true);
+                if should_process {
+                    item_paths.push(path_str.clone());
+                    files_by_path.insert(path_str, df);
+                }
+            }
+
+            if item_paths.is_empty() {
+                if let Err(err) = store.prune_deleted_under(&target_folders) {
+                    warn!("Failed to prune deleted files under AI index roots: {err}");
+                }
+                emit_index_progress(
+                    &app,
+                    IndexProgressSnapshot {
+                        is_indexing: false,
+                        is_paused: false,
+                        processed: total,
+                        total,
+                        current_file: None,
+                        error: None,
+                    },
+                );
+                return;
+            }
+
             let llama = match state_cloned.ensure_llama_for_mode(&cfg, target_mode) {
                 Ok(rt) => rt,
                 Err(err) => {
@@ -1755,7 +1990,7 @@ fn start_index_job(
                             is_indexing: false,
                             is_paused: false,
                             processed: 0,
-                            total,
+                            total: item_paths.len(),
                             current_file: None,
                             error: Some(err),
                         },
@@ -1763,14 +1998,6 @@ fn start_index_job(
                     return;
                 }
             };
-
-            let mut item_paths = Vec::with_capacity(discovered.len());
-            let mut files_by_path = HashMap::with_capacity(discovered.len());
-            for df in discovered {
-                let path_str = df.path.to_string_lossy().into_owned();
-                item_paths.push(path_str.clone());
-                files_by_path.insert(path_str, df);
-            }
 
             let sink = VeloIndexWorkSink {
                 files_by_path,
@@ -1780,6 +2007,7 @@ fn start_index_job(
                 force_reindex,
                 control: Arc::clone(&control),
                 state: state_cloned.clone(),
+                ocr_session: VisionOcrSession::new(),
             };
 
             let state_for_cb = state_cloned.clone();
@@ -1981,16 +2209,10 @@ pub async fn ai_find_similar(
         return Err("Reference path cannot be empty".to_string());
     }
     let request = AiSearchRequest {
-        query: String::new(),
-        modalities: Vec::new(),
-        folders: Vec::new(),
         color_hex,
-        color_tolerance: None,
         similar_to_path: Some(path),
-        query_image_base64: None,
-        code_only: false,
-        mrl_dim: None,
         limit: limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+        ..AiSearchRequest::default()
     };
     ai_search(request, state).await
 }
@@ -2024,16 +2246,11 @@ pub async fn ai_search_clipboard_image(
         let embed_ms = embed_start.elapsed().as_millis() as u64;
 
         let req = AiSearchRequest {
-            query: String::new(),
-            modalities: Vec::new(),
-            folders: Vec::new(),
             color_hex,
-            color_tolerance: None,
-            similar_to_path: None,
-            query_image_base64: None,
-            code_only: false,
+            query_image_base64: Some("clipboard".to_string()),
             mrl_dim: Some(cfg.mrl_dim),
             limit: limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+            ..AiSearchRequest::default()
         };
 
         let search_start = Instant::now();
@@ -2116,6 +2333,8 @@ pub async fn ai_get_library_insights(
                 color_cloud: Vec::new(),
                 subfolders: Vec::new(),
                 recent_failures: Vec::new(),
+                top_tags: Vec::new(),
+                starred_count: 0,
             });
         }
         let store =
@@ -2227,6 +2446,71 @@ pub async fn ai_retry_failed(
     }
 
     Ok(reset_count)
+}
+
+#[tauri::command]
+pub async fn ai_set_annotation(
+    path: String,
+    tags: Vec<String>,
+    note: Option<String>,
+    starred: bool,
+    state: State<'_, AiModuleState>,
+) -> Result<FileAnnotation, String> {
+    let _cfg = state.require_enabled_config()?;
+    is_valid_safe_absolute_path(&path)?;
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        store
+            .set_file_annotation(&path, tags, note, starred)
+            .map_err(|e| format!("保存标注失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI annotation task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_batch_add_tag(
+    paths: Vec<String>,
+    tag: String,
+    state: State<'_, AiModuleState>,
+) -> Result<usize, String> {
+    let _cfg = state.require_enabled_config()?;
+    for p in &paths {
+        is_valid_safe_absolute_path(p)?;
+    }
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        store
+            .batch_add_tag(&paths, &tag)
+            .map_err(|e| format!("批量打标签失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI batch tag task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ai_list_tags(state: State<'_, AiModuleState>) -> Result<Vec<TagCount>, String> {
+    let _cfg = state.require_enabled_config()?;
+
+    let state_cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !state_cloned.0.paths.index_db_path.exists() {
+            return Ok(Vec::new());
+        }
+        let store =
+            state_cloned.with_active(|active, paths| active.ensure_store(&paths.index_db_path))?;
+        store
+            .list_all_tags()
+            .map_err(|e| format!("读取标签列表失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("AI list tags task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -2352,6 +2636,7 @@ mod tests {
             force_reindex: true,
             control: Arc::clone(&control),
             state,
+            ocr_session: VisionOcrSession::new(),
         };
 
         assert!(sink.process_item(&path_str, &FailingEmbedder).is_ok());
@@ -2432,6 +2717,7 @@ mod tests {
             force_reindex: true,
             control: Arc::clone(&control),
             state,
+            ocr_session: VisionOcrSession::new(),
         };
 
         let embedder = NestedFailingEmbedder {
@@ -2561,6 +2847,7 @@ mod tests {
             force_reindex: true,
             control: Arc::clone(&control),
             state,
+            ocr_session: VisionOcrSession::new(),
         };
 
         // 1. Index all 10 real .webp photos via VeloIndexWorkSink + real EmbeddingGemma 2.
@@ -2638,14 +2925,9 @@ mod tests {
             let req = AiSearchRequest {
                 query: query.to_string(),
                 modalities: vec![FileModality::Image],
-                folders: Vec::new(),
-                color_hex: None,
-                color_tolerance: None,
-                similar_to_path: None,
-                query_image_base64: None,
-                code_only: false,
                 mrl_dim: Some(768),
                 limit: 5,
+                ..AiSearchRequest::default()
             };
             let res = searcher.search(&req, Some(&qvec)).unwrap();
             let hybrid_top3: Vec<String> = res

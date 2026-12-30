@@ -161,12 +161,27 @@ pub fn browse_assets(store: &IndexStore, req: &AiBrowseRequest) -> Result<AiBrow
         .color_tolerance
         .unwrap_or(DEFAULT_COLOR_TOLERANCE)
         .clamp(1.0, 100.0);
+    let tag_filter = req
+        .tag
+        .as_deref()
+        .map(|t| t.trim().trim_start_matches('#').trim())
+        .filter(|t| !t.is_empty());
 
+    let annotations = store.load_annotations_map()?;
     let files = store.list_indexed_file_summaries()?;
     let mut filtered: Vec<(crate::store::IndexedFileSummary, Option<f32>)> = Vec::new();
 
     for f in files {
         if !matches_scope(&f.path, f.modality, &req.modalities, &req.folders) {
+            continue;
+        }
+        let ann = annotations.get(&f.path);
+        if req.starred_only && !ann.is_some_and(|a| a.starred) {
+            continue;
+        }
+        if let Some(wanted) = tag_filter
+            && !ann.is_some_and(|a| a.tags.iter().any(|t| t.eq_ignore_ascii_case(wanted)))
+        {
             continue;
         }
         let color_de = if let Some(hex) = color_hex {
@@ -218,6 +233,7 @@ pub fn browse_assets(store: &IndexStore, req: &AiBrowseRequest) -> Result<AiBrow
                 ),
                 None => (1.0, Vec::new()),
             };
+            let ann = annotations.get(&f.path);
             AiSearchHit {
                 path: f.path,
                 filename: f.filename,
@@ -234,6 +250,9 @@ pub fn browse_assets(store: &IndexStore, req: &AiBrowseRequest) -> Result<AiBrow
                 size_bytes: f.size,
                 width: f.width,
                 height: f.height,
+                tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                note: ann.and_then(|a| a.note.clone()),
+                starred: ann.is_some_and(|a| a.starred),
             }
         })
         .collect();
@@ -447,6 +466,8 @@ pub fn library_insights(store: &IndexStore) -> Result<AiLibraryInsights> {
     subfolders.truncate(MAX_SUBFOLDERS);
 
     let color_cloud = build_real_color_cloud(&files);
+    let top_tags = store.list_all_tags()?;
+    let starred_count = store.starred_count()?;
 
     Ok(AiLibraryInsights {
         total_files: stats.total_files,
@@ -457,6 +478,8 @@ pub fn library_insights(store: &IndexStore) -> Result<AiLibraryInsights> {
         color_cloud,
         subfolders,
         recent_failures,
+        top_tags,
+        starred_count,
     })
 }
 
@@ -698,6 +721,7 @@ pub fn cluster_similar_files(
     raw_clusters.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| b.1.total_cmp(&a.1)));
     raw_clusters.truncate(max_clusters);
 
+    let annotations = store.load_annotations_map()?;
     let mut total_clustered_files = 0usize;
     let clusters: Vec<AiSimilarCluster> = raw_clusters
         .into_iter()
@@ -712,6 +736,7 @@ pub fn cluster_similar_files(
                 .into_iter()
                 .map(|(idx, sim)| {
                     let f = &candidates[idx].0;
+                    let ann = annotations.get(&f.path);
                     AiSearchHit {
                         path: f.path.clone(),
                         filename: f.filename.clone(),
@@ -728,6 +753,9 @@ pub fn cluster_similar_files(
                         size_bytes: f.size,
                         width: f.width,
                         height: f.height,
+                        tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                        note: ann.and_then(|a| a.note.clone()),
+                        starred: ann.is_some_and(|a| a.starred),
                     }
                 })
                 .collect();
@@ -983,6 +1011,7 @@ pub fn compute_visual_map(
         }
     }
 
+    let annotations = store.load_annotations_map()?;
     let points: Vec<AiVisualMapPoint> = candidates
         .into_iter()
         .zip(coords)
@@ -990,6 +1019,7 @@ pub fn compute_visual_map(
         .map(|(((f, _), (x, y)), sim)| {
             let (folder, _) = parent_folder(&f.path);
             let primary_hex = f.dominant_colors.first().map(|c| c.hex.clone());
+            let ann = annotations.get(&f.path);
             AiVisualMapPoint {
                 path: f.path,
                 filename: f.filename,
@@ -1005,6 +1035,9 @@ pub fn compute_visual_map(
                 height: f.height,
                 excerpt: f.excerpt,
                 similarity_to_focus: sim,
+                tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                note: ann.and_then(|a| a.note.clone()),
+                starred: ann.is_some_and(|a| a.starred),
             }
         })
         .collect();

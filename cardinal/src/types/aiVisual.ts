@@ -1,4 +1,4 @@
-import type { AiSearchHit, DominantColor, FileModality } from './ai';
+import type { AiSearchHit, DominantColor, FileModality, TagCount } from './ai';
 
 export type AiVisualViewMode = 'grid' | 'list' | 'clusters' | 'map';
 
@@ -9,6 +9,8 @@ export type AiBrowseRequest = {
   folders: string[];
   color_hex: string | null;
   color_tolerance: number | null;
+  tag?: string | null;
+  starred_only?: boolean;
   sort: AiBrowseSort;
   offset: number;
   limit: number;
@@ -59,6 +61,8 @@ export type AiLibraryInsights = {
   color_cloud: ColorCloudItem[];
   subfolders: SubfolderCount[];
   recent_failures: FailedFileItem[];
+  top_tags?: TagCount[];
+  starred_count?: number;
 };
 
 export type AiClusterRequest = {
@@ -107,6 +111,9 @@ export type AiVisualMapPoint = {
   height: number | null;
   excerpt: string | null;
   similarity_to_focus: number | null;
+  tags?: string[];
+  note?: string | null;
+  starred?: boolean;
 };
 
 export type AiVisualMapEdge = {

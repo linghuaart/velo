@@ -33,6 +33,6 @@ pub use types::{
     AiBrowseRequest, AiBrowseResponse, AiBrowseSort, AiClusterRequest, AiClustersResponse,
     AiConfig, AiLibraryInsights, AiSearchHit, AiSearchRequest, AiSearchResponse, AiSimilarCluster,
     AiVisualMapEdge, AiVisualMapPoint, AiVisualMapRequest, AiVisualMapResponse, ColorCloudItem,
-    DominantColor, FailedFileItem, FileModality, FolderIndexSummary, IndexStats, MatchSource,
-    ModalityCount, ModelMirror, SubfolderCount, normalize_mrl_dim,
+    DominantColor, FailedFileItem, FileAnnotation, FileModality, FolderIndexSummary, IndexStats,
+    MatchSource, ModalityCount, ModelMirror, SubfolderCount, TagCount, normalize_mrl_dim,
 };

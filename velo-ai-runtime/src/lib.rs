@@ -21,9 +21,10 @@ pub use llama::{
 };
 pub use media_tools::{
     AudioWindow, DEFAULT_AUDIO_WINDOW_SECS, DEFAULT_VIDEO_KEYFRAME_INTERVAL_SECS, PdfPageContent,
-    SCANNED_PDF_TEXT_THRESHOLD, VideoKeyframe, detect_ffmpeg, extract_audio_windows,
-    extract_image_ocr_text, extract_image_ocr_text_with_timeout, extract_pdf_pages,
-    extract_pdf_pages_with_options, extract_video_keyframes,
+    SCANNED_PDF_TEXT_THRESHOLD, VideoKeyframe, VisionOcrSession, detect_ffmpeg,
+    extract_audio_windows, extract_image_ocr_text, extract_image_ocr_text_with_timeout,
+    extract_legacy_doc_text, extract_pdf_pages, extract_pdf_pages_with_options,
+    extract_video_keyframes,
 };
 pub use models::{
     DownloadProgress, HF_REPO_ID, HF_REVISION, ImportModelsReport, MMPROJ_BYTES, MMPROJ_FILENAME,

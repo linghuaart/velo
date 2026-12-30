@@ -855,6 +855,29 @@ export function AiSettingsSection({
 
             <div className="velo-prefs-row">
               <div className="velo-prefs-row__copy">
+                <p className="velo-prefs-row__title">目录变动自动增量同步</p>
+                <p className="velo-prefs-row__desc">
+                  监控已选索引目录，新增或修改文件静置约 10 秒后静默补建索引（无变动零模型加载）。
+                </p>
+              </div>
+              <div className="velo-prefs-row__control">
+                <label className="preferences-switch velo-prefs-switch">
+                  <input
+                    type="checkbox"
+                    className="preferences-switch__input"
+                    aria-label="目录变动自动增量同步"
+                    checked={config.auto_watch_folders ?? true}
+                    onChange={(e) =>
+                      void onUpdateConfig({ auto_watch_folders: e.target.checked })
+                    }
+                  />
+                  <span className="preferences-switch__track" aria-hidden="true" />
+                </label>
+              </div>
+            </div>
+
+            <div className="velo-prefs-row">
+              <div className="velo-prefs-row__copy">
                 <p className="velo-prefs-row__title">macOS Vision 中文 OCR</p>
                 <p className="velo-prefs-row__desc">提取截图、报价单、扫描 PDF 中的中英文文字参与检索。</p>
               </div>

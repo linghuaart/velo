@@ -291,6 +291,9 @@ function pointToSearchHit(
     size_bytes: point.size_bytes,
     width: point.width,
     height: point.height,
+    tags: point.tags ?? [],
+    note: point.note ?? null,
+    starred: Boolean(point.starred),
   };
 }
 

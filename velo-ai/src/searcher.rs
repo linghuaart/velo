@@ -44,6 +44,10 @@ struct FileHitBuilder {
     best_seg_score: f32,
     color_bonus: f32,
     kw_bonus: f32,
+    is_strong: bool,
+    tags: Vec<String>,
+    note: Option<String>,
+    starred: bool,
 }
 
 impl FileHitBuilder {
@@ -53,26 +57,81 @@ impl FileHitBuilder {
         }
     }
 
-    fn finish(mut self) -> AiSearchHit {
+    fn finish(mut self) -> (AiSearchHit, bool) {
         self.score = self.best_seg_score + self.kw_bonus + self.color_bonus;
-        AiSearchHit {
-            path: self.path,
-            filename: self.filename,
-            modality: self.modality,
-            score: self.score,
-            z_score: self.z_score,
-            cosine: self.cosine,
-            match_sources: self.match_sources,
-            excerpt: self.excerpt,
-            loc: self.loc,
-            loc_end: self.loc_end,
-            dominant_colors: self.dominant_colors,
-            modified_ts: self.modified_ts,
-            size_bytes: self.size_bytes,
-            width: self.width,
-            height: self.height,
-        }
+        let strong = self.is_strong;
+        (
+            AiSearchHit {
+                path: self.path,
+                filename: self.filename,
+                modality: self.modality,
+                score: self.score,
+                z_score: self.z_score,
+                cosine: self.cosine,
+                match_sources: self.match_sources,
+                excerpt: self.excerpt,
+                loc: self.loc,
+                loc_end: self.loc_end,
+                dominant_colors: self.dominant_colors,
+                modified_ts: self.modified_ts,
+                size_bytes: self.size_bytes,
+                width: self.width,
+                height: self.height,
+                tags: self.tags,
+                note: self.note,
+                starred: self.starred,
+            },
+            strong,
+        )
     }
+}
+
+/// Classifies a pure vector match into `Some(true)` (strong), `Some(false)` (weak tail),
+/// or `None` (irrelevant noise dropped cleanly so "nothing found" is honest).
+///
+/// Calibrated for both homogeneous filtered folders (e.g. 20 enamel hairpins where every
+/// cosine is high even when half have `z < 0`) and broad cross-modal text→image libraries
+/// where true matches can sit around `0.22–0.35` with high `z_score`.
+fn classify_vector_relevance(
+    cos: f32,
+    z: f32,
+    candidate_count: usize,
+    is_visual_similar: bool,
+) -> Option<bool> {
+    if is_visual_similar {
+        let drop_floor = if candidate_count < 4 { 0.15 } else { 0.32 };
+        if cos < drop_floor {
+            return None;
+        }
+        let is_strong = cos >= 0.62
+            || (candidate_count < 6 && cos >= 0.45)
+            || (candidate_count >= 6 && cos >= 0.42 && z >= 0.90);
+        return Some(is_strong);
+    }
+
+    // High absolute cosine is always strong (prevents z-score collapse inside homogeneous folders).
+    if cos >= 0.52 {
+        return Some(true);
+    }
+
+    if candidate_count < 6 {
+        if cos < 0.22 {
+            return None;
+        }
+        return Some(cos >= 0.35);
+    }
+
+    // Broad corpus: allow high-z cross-modal matches down to cos >= 0.22, drop orthogonal noise.
+    if cos >= 0.30 && z >= 0.45 {
+        return Some(true);
+    }
+    if cos >= 0.22 && z >= 1.20 {
+        return Some(true);
+    }
+    if cos >= 0.38 || (cos >= 0.20 && z >= 0.0) {
+        return Some(false);
+    }
+    None
 }
 
 /// Truncates `vec` to `target_dim` (clamped to `vec.len()`) and L2-renormalizes it.
@@ -272,6 +331,24 @@ impl HybridSearcher {
             .color_tolerance
             .unwrap_or(DEFAULT_COLOR_TOLERANCE)
             .clamp(1.0, 100.0);
+        let tag_filter = req
+            .tag
+            .as_deref()
+            .map(|t| t.trim().trim_start_matches('#').trim())
+            .filter(|t| !t.is_empty());
+        let annotations = self.store.load_annotations_map()?;
+        let matches_annotation_filters = |path: &str| -> bool {
+            let ann = annotations.get(path);
+            if req.starred_only && !ann.is_some_and(|a| a.starred) {
+                return false;
+            }
+            if let Some(wanted) = tag_filter
+                && !ann.is_some_and(|a| a.tags.iter().any(|t| t.eq_ignore_ascii_case(wanted)))
+            {
+                return false;
+            }
+            true
+        };
 
         // Determine effective query vector (image-to-image uses stored vector directly).
         let (effective_vec, vec_source, exclude_path): (Option<Vec<f32>>, MatchSource, Option<&str>) =
@@ -313,7 +390,8 @@ impl HybridSearcher {
                         req.code_only,
                         &req.modalities,
                         &req.folders,
-                    ) {
+                    ) || !matches_annotation_filters(&meta.path)
+                    {
                         continue;
                     }
                     if let Some(hex) = color_hex
@@ -331,16 +409,24 @@ impl HybridSearcher {
                     used_semantic = true;
                     let cosines: Vec<f32> = candidates.iter().map(|&(_, c)| c).collect();
                     let zs = z_scores(&cosines);
+                    let is_visual_similar = vec_source == MatchSource::VisualSimilar;
+                    let candidate_count = candidates.len();
 
                     for (k, &(idx, cos)) in candidates.iter().enumerate() {
                         let meta = &index.metas[idx];
                         let z = zs[k];
+                        let Some(seg_strong) =
+                            classify_vector_relevance(cos, z, candidate_count, is_visual_similar)
+                        else {
+                            continue;
+                        };
                         // Blend raw cosine and standardized z-score so single-item and large sets both rank sensibly.
                         let seg_score = 0.55 * cos + 0.45 * (z / 3.0).clamp(-1.0, 1.5);
                         let color_bonus = color_hex
                             .and_then(|hex| matches_color_filter(&meta.dominant_colors, hex, color_tol))
                             .map(|de| 0.25 * (1.0 - (de / color_tol)).clamp(0.0, 1.0))
                             .unwrap_or(0.0);
+                        let ann = annotations.get(&meta.path);
 
                         match by_file.get_mut(&meta.file_id) {
                             Some(existing) => {
@@ -348,6 +434,7 @@ impl HybridSearcher {
                                 if color_hex.is_some() {
                                     existing.add_source(MatchSource::Color);
                                 }
+                                existing.is_strong |= seg_strong;
                                 if seg_score > existing.best_seg_score {
                                     existing.best_seg_score = seg_score;
                                     existing.cosine = Some(cos);
@@ -383,6 +470,10 @@ impl HybridSearcher {
                                         best_seg_score: seg_score,
                                         color_bonus,
                                         kw_bonus: 0.0,
+                                        is_strong: seg_strong,
+                                        tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                                        note: ann.and_then(|a| a.note.clone()),
+                                        starred: ann.is_some_and(|a| a.starred),
                                     },
                                 );
                             }
@@ -398,12 +489,16 @@ impl HybridSearcher {
 
         // 2. CJK-aware FTS5 BM25 keyword pass
         let trimmed_q = req.query.trim();
+        let matched_terms = if trimmed_q.is_empty() || req.similar_to_path.is_some() {
+            Vec::new()
+        } else {
+            extract_query_terms(trimmed_q)
+        };
         if !trimmed_q.is_empty()
             && req.similar_to_path.is_none()
             && let Some(fts_query) = build_fts_query(trimmed_q)
         {
             let kw_hits = self.store.fts_search(&fts_query, limit * 6)?;
-            let query_terms = extract_query_terms(trimmed_q);
             let max_neg_bm25 = kw_hits
                 .iter()
                 .map(|h| (-h.bm25_score).max(0.0) as f32)
@@ -420,7 +515,8 @@ impl HybridSearcher {
                     req.code_only,
                     &req.modalities,
                     &req.folders,
-                ) {
+                ) || !matches_annotation_filters(&kh.path)
+                {
                     continue;
                 }
                 let color_de = color_hex
@@ -433,11 +529,12 @@ impl HybridSearcher {
                 let kw_boost = 0.25 + 0.35 * norm_kw;
                 let is_ocr_hit = kh.ocr_text.as_deref().is_some_and(|ocr| {
                     let ocr_low = ocr.to_lowercase();
-                    query_terms.iter().any(|t| ocr_low.contains(t))
+                    matched_terms.iter().any(|t| ocr_low.contains(t))
                 });
                 let color_bonus = color_de
                     .map(|de| 0.25 * (1.0 - (de / color_tol)).clamp(0.0, 1.0))
                     .unwrap_or(0.0);
+                let ann = annotations.get(&kh.path);
 
                 match by_file.get_mut(&kh.file_id) {
                     Some(existing) => {
@@ -448,6 +545,7 @@ impl HybridSearcher {
                         if color_hex.is_some() {
                             existing.add_source(MatchSource::Color);
                         }
+                        existing.is_strong = true;
                         if kw_boost > existing.kw_bonus {
                             existing.kw_bonus = kw_boost;
                         }
@@ -484,6 +582,10 @@ impl HybridSearcher {
                                 best_seg_score: 0.0,
                                 color_bonus,
                                 kw_bonus: kw_boost,
+                                is_strong: true,
+                                tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                                note: ann.and_then(|a| a.note.clone()),
+                                starred: ann.is_some_and(|a| a.starred),
                             },
                         );
                     }
@@ -491,51 +593,80 @@ impl HybridSearcher {
             }
         }
 
-        // 3. Pure color-only browsing pass (no query text, no vector, color_hex provided)
-        if !used_semantic && !used_keyword && trimmed_q.is_empty() && effective_vec.is_none()
-            && let Some(hex) = color_hex
+        // 3. Pure color-only / tag-only / starred-only browsing pass
+        if !used_semantic
+            && !used_keyword
+            && trimmed_q.is_empty()
+            && effective_vec.is_none()
+            && (color_hex.is_some() || tag_filter.is_some() || req.starred_only)
         {
             for f in self.store.list_indexed_files()? {
                 if !matches_filters(&f.path, f.modality, req.code_only, &req.modalities, &req.folders)
+                    || !matches_annotation_filters(&f.path)
                 {
                     continue;
                 }
-                if let Some(de) = matches_color_filter(&f.dominant_colors, hex, color_tol) {
-                    let sim = (1.0 - (de / color_tol)).clamp(0.0, 1.0);
-                    by_file.insert(
-                        f.id,
-                        FileHitBuilder {
-                            path: f.path,
-                            filename: f.filename,
-                            modality: f.modality,
-                            score: 0.0,
-                            z_score: None,
-                            cosine: None,
-                            match_sources: vec![MatchSource::Color],
-                            excerpt: None,
-                            loc: None,
-                            loc_end: None,
-                            dominant_colors: f.dominant_colors,
-                            modified_ts: f.mtime,
-                            size_bytes: f.size,
-                            width: f.width,
-                            height: f.height,
-                            best_seg_score: sim,
-                            color_bonus: 0.0,
-                            kw_bonus: 0.0,
-                        },
-                    );
+                let color_de = color_hex
+                    .and_then(|hex| matches_color_filter(&f.dominant_colors, hex, color_tol));
+                if color_hex.is_some() && color_de.is_none() {
+                    continue;
                 }
+                let sim = color_de
+                    .map(|de| (1.0 - (de / color_tol)).clamp(0.0, 1.0))
+                    .unwrap_or(1.0);
+                let ann = annotations.get(&f.path);
+                let sources = if color_hex.is_some() {
+                    vec![MatchSource::Color]
+                } else {
+                    Vec::new()
+                };
+                by_file.insert(
+                    f.id,
+                    FileHitBuilder {
+                        path: f.path,
+                        filename: f.filename,
+                        modality: f.modality,
+                        score: 0.0,
+                        z_score: None,
+                        cosine: None,
+                        match_sources: sources,
+                        excerpt: None,
+                        loc: None,
+                        loc_end: None,
+                        dominant_colors: f.dominant_colors,
+                        modified_ts: f.mtime,
+                        size_bytes: f.size,
+                        width: f.width,
+                        height: f.height,
+                        best_seg_score: sim,
+                        color_bonus: 0.0,
+                        kw_bonus: 0.0,
+                        is_strong: true,
+                        tags: ann.map(|a| a.tags.clone()).unwrap_or_default(),
+                        note: ann.and_then(|a| a.note.clone()),
+                        starred: ann.is_some_and(|a| a.starred),
+                    },
+                );
             }
         }
 
-        let mut hits: Vec<AiSearchHit> = by_file.into_values().map(FileHitBuilder::finish).collect();
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-        hits.truncate(limit);
+        let mut ranked: Vec<(AiSearchHit, bool)> =
+            by_file.into_values().map(FileHitBuilder::finish).collect();
+        // Always rank strong matches ahead of weak tail matches, then by score descending.
+        ranked.sort_by(|(a, a_strong), (b, b_strong)| {
+            b_strong
+                .cmp(a_strong)
+                .then_with(|| b.score.total_cmp(&a.score))
+        });
+        ranked.truncate(limit);
+        let strong_count = ranked.iter().filter(|(_, s)| *s).count();
+        let hits: Vec<AiSearchHit> = ranked.into_iter().map(|(h, _)| h).collect();
 
         let search_ms = start.elapsed().as_millis() as u64;
         Ok(AiSearchResponse {
             hits,
+            strong_count,
+            matched_terms,
             elapsed_ms: search_ms,
             embed_ms: 0,
             search_ms,
@@ -680,8 +811,9 @@ mod tests {
                 Some(&unit_vec(&[500])),
             )
             .unwrap();
-        // With MRL=256, dim 500 is truncated away so cosines should be 0.0.
-        assert!(res_256.hits.iter().all(|h| h.cosine.unwrap().abs() < 1e-5));
+        // With MRL=256, dim 500 is truncated away so cosines are 0.0 and relevance gating drops noise cleanly.
+        assert!(res_256.hits.is_empty());
+        assert_eq!(res_256.strong_count, 0);
 
         searcher.release_vectors();
         assert!(!searcher.vectors_loaded());
@@ -739,7 +871,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(sim.hits.len(), 2);
+        // similar_to_path uses stored vector directly, excludes self, and drops orthogonal noise (red1 cos=0).
+        assert_eq!(sim.hits.len(), 1);
+        assert_eq!(sim.strong_count, 1);
         assert_eq!(sim.hits[0].path, "/img/blue2.png");
         assert!(sim.hits[0].match_sources.contains(&MatchSource::VisualSimilar));
         assert!(sim.hits.iter().all(|h| h.path != "/img/blue1.png"));
@@ -760,5 +894,279 @@ mod tests {
         assert_eq!(color_res.hits.len(), 1);
         assert_eq!(color_res.hits[0].path, "/img/red1.png");
         assert!(color_res.hits[0].match_sources.contains(&MatchSource::Color));
+    }
+
+    #[test]
+    fn relevance_gating_drops_unrelated_noise_and_sets_strong_count() {
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+        // 8 indexed files: 2 strongly aligned with dim 0, 6 orthogonal noise on dims 10..60.
+        for i in 0..8usize {
+            let dims = match i {
+                0 => vec![0, 1],       // high cos ~0.71 with query [0]
+                1 => vec![0, 2, 3],    // moderate-high cos ~0.58 with query [0]
+                _ => vec![10 + i * 5], // orthogonal cos = 0.0
+            };
+            store
+                .upsert_file_with_segments(
+                    &FileUpsert {
+                        path: format!("/enamel/item_{i}.webp"),
+                        filename: format!("item_{i}.webp"),
+                        folder_root: "/enamel".to_string(),
+                        modality: FileModality::Image,
+                        mtime: 100 + i as i64,
+                        size: 1000,
+                        content_hash: None,
+                        dominant_colors: vec![],
+                        width: Some(500),
+                        height: Some(500),
+                    },
+                    &[SegmentInput {
+                        segment_kind: "image".to_string(),
+                        modality: FileModality::Image,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: None,
+                        body_text: None,
+                        ocr_text: None,
+                        vec: Some(unit_vec(&dims)),
+                    }],
+                )
+                .unwrap();
+        }
+
+        let searcher = HybridSearcher::new(store);
+        // Query aligned with dim 0 should keep the 2 relevant items and drop the 6 orthogonal ones.
+        let hit_res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "蝴蝶胸针".to_string(),
+                    limit: 20,
+                    ..Default::default()
+                },
+                Some(&unit_vec(&[0])),
+            )
+            .unwrap();
+        assert_eq!(hit_res.hits.len(), 2);
+        assert_eq!(hit_res.strong_count, 2);
+        assert_eq!(hit_res.hits[0].path, "/enamel/item_0.webp");
+        assert!(!hit_res.matched_terms.is_empty());
+
+        // Query completely orthogonal to everything (dim 700) returns honest empty results!
+        let miss_res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "机械键盘".to_string(),
+                    limit: 20,
+                    ..Default::default()
+                },
+                Some(&unit_vec(&[700])),
+            )
+            .unwrap();
+        assert!(miss_res.hits.is_empty());
+        assert_eq!(miss_res.strong_count, 0);
+    }
+
+    #[test]
+    fn annotations_tags_notes_and_star_filter_work_immediately() {
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+        for (p, name) in [
+            ("/enamel/IMG_0001.webp", "IMG_0001.webp"),
+            ("/enamel/IMG_0002.webp", "IMG_0002.webp"),
+        ] {
+            store
+                .upsert_file_with_segments(
+                    &FileUpsert {
+                        path: p.to_string(),
+                        filename: name.to_string(),
+                        folder_root: "/enamel".to_string(),
+                        modality: FileModality::Image,
+                        mtime: 100,
+                        size: 500,
+                        content_hash: None,
+                        dominant_colors: vec![],
+                        width: Some(400),
+                        height: Some(400),
+                    },
+                    &[SegmentInput {
+                        segment_kind: "image".to_string(),
+                        modality: FileModality::Image,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: None,
+                        body_text: None,
+                        ocr_text: None,
+                        vec: Some(unit_vec(&[1])),
+                    }],
+                )
+                .unwrap();
+        }
+
+        // Annotate IMG_0001 with craft term & SKU note (filename has neither!)
+        let ann = store
+            .set_file_annotation(
+                "/enamel/IMG_0001.webp",
+                vec!["#掐丝珐琅".to_string(), "爆款".to_string()],
+                Some("款号 SKU-A102 景泰蓝烧蓝工艺".to_string()),
+                true,
+            )
+            .unwrap();
+        assert_eq!(ann.tags, vec!["掐丝珐琅", "爆款"]);
+        assert!(ann.starred);
+
+        // Batch tag both items
+        let changed = store
+            .batch_add_tag(
+                &[
+                    "/enamel/IMG_0001.webp".to_string(),
+                    "/enamel/IMG_0002.webp".to_string(),
+                ],
+                "2026新品",
+            )
+            .unwrap();
+        assert_eq!(changed, 2);
+
+        let searcher = HybridSearcher::new(Arc::clone(&store));
+        // Search by craft term stored ONLY in tag/note (zero vector passed!) -> exact FTS5 hit!
+        let fts_res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "掐丝珐琅".to_string(),
+                    limit: 10,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(fts_res.hits.len(), 1);
+        assert_eq!(fts_res.hits[0].path, "/enamel/IMG_0001.webp");
+        assert!(fts_res.hits[0].starred);
+        assert!(fts_res.hits[0].tags.contains(&"掐丝珐琅".to_string()));
+        assert_eq!(
+            fts_res.hits[0].note.as_deref(),
+            Some("款号 SKU-A102 景泰蓝烧蓝工艺")
+        );
+
+        // Browse with starred_only & tag filters
+        let starred_browse = crate::analytics::browse_assets(
+            &store,
+            &crate::types::AiBrowseRequest {
+                starred_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(starred_browse.total, 1);
+        assert_eq!(starred_browse.hits[0].path, "/enamel/IMG_0001.webp");
+
+        let insights = crate::analytics::library_insights(&store).unwrap();
+        assert_eq!(insights.starred_count, 1);
+        assert!(insights.top_tags.iter().any(|t| t.tag == "2026新品" && t.count == 2));
+    }
+
+    #[test]
+    fn homogeneous_enamel_folder_keeps_high_cosine_matches_strong() {
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+        // 10 very similar enamel photos (all cos ~ 0.65..0.75 with query [0], so bottom half have negative z-scores).
+        for i in 0..10usize {
+            let mut v = vec![0.0f32; EMBEDDING_DIM];
+            v[0] = 0.65 + (i as f32) * 0.01;
+            v[1 + i] = (1.0 - v[0] * v[0]).sqrt();
+            store
+                .upsert_file_with_segments(
+                    &FileUpsert {
+                        path: format!("/enamel/brooch_{i}.webp"),
+                        filename: format!("brooch_{i}.webp"),
+                        folder_root: "/enamel".to_string(),
+                        modality: FileModality::Image,
+                        mtime: 100 + i as i64,
+                        size: 500,
+                        content_hash: None,
+                        dominant_colors: vec![],
+                        width: Some(500),
+                        height: Some(500),
+                    },
+                    &[SegmentInput {
+                        segment_kind: "image".to_string(),
+                        modality: FileModality::Image,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: None,
+                        body_text: None,
+                        ocr_text: None,
+                        vec: Some(v),
+                    }],
+                )
+                .unwrap();
+        }
+
+        let searcher = HybridSearcher::new(store);
+        let res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "珐琅胸针".to_string(),
+                    limit: 20,
+                    ..Default::default()
+                },
+                Some(&unit_vec(&[0])),
+            )
+            .unwrap();
+        assert_eq!(res.hits.len(), 10);
+        assert_eq!(res.strong_count, 10);
+    }
+
+    #[test]
+    fn cross_modal_moderate_cosine_with_high_zscore_stays_strong() {
+        let store = Arc::new(IndexStore::open_in_memory().unwrap());
+        // 1 genuine cross-modal match (cos = 0.28) among 9 unrelated items (cos = 0.0) -> z ~ +2.84.
+        for i in 0..10usize {
+            let mut v = vec![0.0f32; EMBEDDING_DIM];
+            if i == 0 {
+                v[0] = 0.28;
+                v[1] = (1.0 - 0.28f32 * 0.28f32).sqrt();
+            } else {
+                v[20 + i] = 1.0;
+            }
+            store
+                .upsert_file_with_segments(
+                    &FileUpsert {
+                        path: format!("/enamel/photo_{i}.webp"),
+                        filename: format!("photo_{i}.webp"),
+                        folder_root: "/enamel".to_string(),
+                        modality: FileModality::Image,
+                        mtime: 100 + i as i64,
+                        size: 500,
+                        content_hash: None,
+                        dominant_colors: vec![],
+                        width: Some(500),
+                        height: Some(500),
+                    },
+                    &[SegmentInput {
+                        segment_kind: "image".to_string(),
+                        modality: FileModality::Image,
+                        loc: None,
+                        loc_end: None,
+                        excerpt: None,
+                        body_text: None,
+                        ocr_text: None,
+                        vec: Some(v),
+                    }],
+                )
+                .unwrap();
+        }
+
+        let searcher = HybridSearcher::new(store);
+        let res = searcher
+            .search(
+                &AiSearchRequest {
+                    query: "绿度母吊坠".to_string(),
+                    limit: 10,
+                    ..Default::default()
+                },
+                Some(&unit_vec(&[0])),
+            )
+            .unwrap();
+        assert_eq!(res.hits.len(), 1);
+        assert_eq!(res.strong_count, 1);
+        assert_eq!(res.hits[0].path, "/enamel/photo_0.webp");
     }
 }

@@ -11,12 +11,12 @@ mod velo_actions;
 mod window_controls;
 
 use ai_bridge::{
-    AiModuleState, ai_browse_assets, ai_cancel_download, ai_cancel_index, ai_clear_index,
-    ai_delete_models, ai_download_models, ai_find_similar, ai_get_config,
+    AiModuleState, ai_batch_add_tag, ai_browse_assets, ai_cancel_download, ai_cancel_index,
+    ai_clear_index, ai_delete_models, ai_download_models, ai_find_similar, ai_get_config,
     ai_get_library_insights, ai_get_similar_clusters, ai_get_status, ai_get_visual_map,
-    ai_import_models, ai_open_hit, ai_open_models_dir, ai_pause_index, ai_pick_folders,
-    ai_resume_index, ai_retry_failed, ai_search, ai_search_clipboard_image, ai_set_config,
-    ai_start_index,
+    ai_import_models, ai_list_tags, ai_open_hit, ai_open_models_dir, ai_pause_index,
+    ai_pick_folders, ai_resume_index, ai_retry_failed, ai_search, ai_search_clipboard_image,
+    ai_set_annotation, ai_set_config, ai_start_index,
 };
 use anyhow::Result;
 use background::{
@@ -208,6 +208,9 @@ pub fn run() -> Result<()> {
             ai_get_similar_clusters,
             ai_get_visual_map,
             ai_retry_failed,
+            ai_set_annotation,
+            ai_batch_add_tag,
+            ai_list_tags,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");

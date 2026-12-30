@@ -30,6 +30,8 @@ import { useAiSingleThumbnail, useAiThumbnails } from '../hooks/useAiThumbnails'
 import { AiLibraryOverview } from './AiLibraryOverview';
 import { AiResultInspector } from './AiResultInspector';
 import { AiClustersView, AiVisualMapView } from './AiVisualViews';
+import { AiCompareModal } from './AiCompareModal';
+import { renderHighlightedText } from '../utils/aiHighlight';
 import './AiModule.css';
 
 export const AI_RECENT_QUERIES_STORAGE_KEY = 'velo.ai.recent_queries';
@@ -81,6 +83,11 @@ export type AiWorkbenchShellProps = {
   onQuickLook?: (hit: AiSearchHit) => Promise<void> | void;
   onCopyImage?: (hit: AiSearchHit) => Promise<void> | void;
   onRevealInFinder?: (hit: AiSearchHit) => Promise<void> | void;
+  onSaveAnnotation?: (
+    path: string,
+    payload: { tags: string[]; note: string | null; starred: boolean },
+  ) => Promise<boolean | void> | boolean | void;
+  onBatchAddTag?: (paths: string[], tag: string) => Promise<number | void> | void;
   onOpenAiSettings?: () => void;
   onStartIndex?: (options?: { folders?: string[]; forceReindex?: boolean }) => Promise<void> | void;
   onPauseIndex?: () => Promise<void> | void;
@@ -320,6 +327,8 @@ export function AiWorkbenchShell({
   onQuickLook,
   onCopyImage,
   onRevealInFinder,
+  onSaveAnnotation,
+  onBatchAddTag,
   onOpenAiSettings,
   onStartIndex,
   onPauseIndex,
@@ -334,6 +343,8 @@ export function AiWorkbenchShell({
   const [selectedModalities, setSelectedModalities] = useState<FileModality[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [selectedColor, setSelectedColor] = useState<string | null>(null);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [starredOnly, setStarredOnly] = useState<boolean>(false);
   const [colorTolerance, setColorTolerance] = useState<number>(AI_DEFAULT_COLOR_TOLERANCE);
   const [sort, setSort] = useState<AiBrowseSort>('recent');
   const [browseOffset, setBrowseOffset] = useState<number>(0);
@@ -341,6 +352,11 @@ export function AiWorkbenchShell({
   const [clusterThreshold, setClusterThreshold] = useState<number>(DEFAULT_CLUSTER_THRESHOLD);
   const [mapFocusPath, setMapFocusPath] = useState<string | null>(null);
   const [selectedHit, setSelectedHit] = useState<AiSearchHit | null>(null);
+  const [showWeakHits, setShowWeakHits] = useState<boolean>(false);
+  const [multiSelectedPaths, setMultiSelectedPaths] = useState<string[]>([]);
+  const [batchTagInput, setBatchTagInput] = useState<string>('');
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState<boolean>(false);
   const [dropZoneOpen, setDropZoneOpen] = useState<boolean>(false);
   const [isDraggingImage, setIsDraggingImage] = useState<boolean>(false);
   const [isGlobalDragging, setIsGlobalDragging] = useState<boolean>(false);
@@ -410,6 +426,9 @@ export function AiWorkbenchShell({
           : selectedFolder
             ? [selectedFolder]
             : [];
+      const nextTag = overrides.tag !== undefined ? overrides.tag : selectedTag;
+      const nextStarred =
+        overrides.starred_only !== undefined ? overrides.starred_only : starredOnly;
       return createEmptyAiSearchRequest({
         query: nextQuery.trim(),
         modalities: nextModalities,
@@ -419,6 +438,8 @@ export function AiWorkbenchShell({
         similar_to_path:
           overrides.similar_to_path !== undefined ? overrides.similar_to_path : activeSimilarPath,
         code_only: nextModalities.length === 1 && nextModalities[0] === 'code',
+        tag: nextTag,
+        starred_only: nextStarred,
         mrl_dim: config.mrl_dim,
         limit: AI_DEFAULT_SEARCH_LIMIT,
         ...overrides,
@@ -432,6 +453,8 @@ export function AiWorkbenchShell({
       selectedColor,
       selectedFolder,
       selectedModalities,
+      selectedTag,
+      starredOnly,
     ],
   );
 
@@ -442,13 +465,16 @@ export function AiWorkbenchShell({
         !req.query &&
         !req.color_hex &&
         !req.similar_to_path &&
-        !req.query_image_base64
+        !req.query_image_base64 &&
+        !req.tag &&
+        !req.starred_only
       ) {
         return;
       }
       if (recordHistory && req.query) {
         pushRecentQuery(req.query);
       }
+      setShowWeakHits(false);
       setHasExplicitSearch(true);
       void onSearch(req);
     },
@@ -473,6 +499,8 @@ export function AiWorkbenchShell({
       folders: selectedFolder ? [selectedFolder] : [],
       color_hex: selectedColor,
       color_tolerance: selectedColor ? colorTolerance : null,
+      tag: selectedTag,
+      starred_only: starredOnly,
       sort,
       offset: browseOffset,
       limit: DEFAULT_BROWSE_LIMIT,
@@ -486,7 +514,9 @@ export function AiWorkbenchShell({
     selectedColor,
     selectedFolder,
     selectedModalities,
+    selectedTag,
     sort,
+    starredOnly,
     viewMode,
   ]);
 
@@ -608,18 +638,145 @@ export function AiWorkbenchShell({
     return browseResponse?.hits ?? [];
   }, [browseResponse?.hits, isSearchMode, searchResponse?.hits]);
 
+  // Keep selectedHit hydrated across all 4 visual views (grid/list, clusters, 2D map)
+  // whenever annotations (tags/note/starred) update in-place.
+  const activeInspectorHit = useMemo(() => {
+    if (!selectedHit) return null;
+    const fromDisplayed = displayedHits.find((h) => h.path === selectedHit.path);
+    if (fromDisplayed) return fromDisplayed;
+    if (clustersResponse?.clusters) {
+      for (const cluster of clustersResponse.clusters) {
+        const match = cluster.members.find((m) => m.path === selectedHit.path);
+        if (match) return match;
+      }
+    }
+    if (visualMapResponse?.points) {
+      const point = visualMapResponse.points.find((p) => p.path === selectedHit.path);
+      if (point) {
+        return {
+          ...selectedHit,
+          tags: point.tags ?? selectedHit.tags ?? [],
+          note: point.note !== undefined ? point.note : selectedHit.note ?? null,
+          starred: point.starred !== undefined ? Boolean(point.starred) : Boolean(selectedHit.starred),
+        };
+      }
+    }
+    return selectedHit;
+  }, [clustersResponse?.clusters, displayedHits, selectedHit, visualMapResponse?.points]);
+
+  const handleSaveInspectorAnnotation = useCallback(
+    async (
+      path: string,
+      payload: { tags: string[]; note: string | null; starred: boolean },
+    ): Promise<boolean | void> => {
+      if (!onSaveAnnotation) return false;
+      const res = await onSaveAnnotation(path, payload);
+      if (res !== false) {
+        setSelectedHit((prev) =>
+          prev && prev.path === path
+            ? { ...prev, tags: payload.tags, note: payload.note, starred: payload.starred }
+            : prev,
+        );
+      }
+      return res;
+    },
+    [onSaveAnnotation],
+  );
+
+  const highlightTerms = useMemo(() => {
+    if (!isSearchMode) return undefined;
+    const serverTerms = searchResponse?.matched_terms;
+    if (serverTerms && serverTerms.length > 0) return serverTerms;
+    const raw = query.trim();
+    return raw ? raw.split(/\s+/).filter(Boolean) : undefined;
+  }, [isSearchMode, query, searchResponse?.matched_terms]);
+
+  // Honest weak-match fold in search mode (only folds when strong_count is explicitly reported).
+  const { visibleHits, weakTailCount, hasOnlyWeakMatches } = useMemo(() => {
+    if (!isSearchMode || !searchResponse || typeof searchResponse.strong_count !== 'number') {
+      return { visibleHits: displayedHits, weakTailCount: 0, hasOnlyWeakMatches: false };
+    }
+    const sc = Math.max(0, Math.min(searchResponse.strong_count, displayedHits.length));
+    const tail = displayedHits.length - sc;
+    if (sc > 0 && tail > 0 && !showWeakHits) {
+      return {
+        visibleHits: displayedHits.slice(0, sc),
+        weakTailCount: tail,
+        hasOnlyWeakMatches: false,
+      };
+    }
+    return {
+      visibleHits: displayedHits,
+      weakTailCount: sc > 0 ? tail : 0,
+      hasOnlyWeakMatches: sc === 0 && displayedHits.length > 0,
+    };
+  }, [displayedHits, isSearchMode, searchResponse, showWeakHits]);
+
+  const multiSelectedSet = useMemo(() => new Set(multiSelectedPaths), [multiSelectedPaths]);
+
+  const multiSelectedHits = useMemo(() => {
+    if (multiSelectedPaths.length === 0) return [];
+    const byPath = new Map<string, AiSearchHit>();
+    if (browseResponse?.hits) {
+      for (const h of browseResponse.hits) byPath.set(h.path, h);
+    }
+    if (searchResponse?.hits) {
+      for (const h of searchResponse.hits) byPath.set(h.path, h);
+    }
+    for (const h of displayedHits) byPath.set(h.path, h);
+    return multiSelectedPaths
+      .map((p) => byPath.get(p))
+      .filter((h): h is AiSearchHit => Boolean(h));
+  }, [browseResponse?.hits, displayedHits, multiSelectedPaths, searchResponse?.hits]);
+
+  const isCompareModalOpen = compareOpen && multiSelectedHits.length >= 2;
+
+  const toggleMultiSelect = useCallback((path: string) => {
+    setMultiSelectedPaths((prev) =>
+      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
+    );
+  }, []);
+
+  const handleBatchAddTagSubmit = useCallback(async () => {
+    const clean = batchTagInput.trim().replace(/^#+/, '').trim();
+    if (!clean || multiSelectedPaths.length === 0 || !onBatchAddTag) return;
+    await onBatchAddTag(multiSelectedPaths, clean);
+    setBatchTagInput('');
+    setBatchNotice(`已为 ${multiSelectedPaths.length} 项添加标签 #${clean}`);
+    window.setTimeout(() => setBatchNotice(null), 2200);
+  }, [batchTagInput, multiSelectedPaths, onBatchAddTag]);
+
+  const handleCopyBatchPaths = useCallback(async () => {
+    if (multiSelectedPaths.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(multiSelectedPaths.join('\n'));
+      setBatchNotice(`已复制 ${multiSelectedPaths.length} 条路径`);
+      window.setTimeout(() => setBatchNotice(null), 1800);
+    } catch {
+      // Ignore clipboard unavailability.
+    }
+  }, [multiSelectedPaths]);
+
   const displayedPaths = useMemo(
-    () => displayedHits.map((h) => h.path),
-    [displayedHits],
+    () => visibleHits.map((h) => h.path),
+    [visibleHits],
   );
 
   // Batch native thumbnails (no convertFileSrc!)
   const thumbnails = useAiThumbnails(displayedPaths, 280);
 
-  // Keyboard productivity: ↑/↓/←/→ navigate, Enter open, Space Quick Look, Esc close inspector
+  // Keyboard productivity: ↑/↓/←/→ navigate visible hits, Enter open, Space Quick Look, Esc close inspector
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Compare Modal owns keyboard focus & Escape while open.
+      if (isCompareModalOpen) return;
+
       if (e.key === 'Escape') {
+        if (isEditableElement(e.target)) {
+          // Blur triggers onBlur auto-save (e.g. note textarea) before a second Esc closes Inspector.
+          (e.target as HTMLElement).blur();
+          return;
+        }
         if (selectedHit) {
           e.preventDefault();
           setSelectedHit(null);
@@ -634,21 +791,21 @@ export function AiWorkbenchShell({
 
       if (isEditableElement(e.target)) return;
       if (viewMode !== 'grid' && viewMode !== 'list') return;
-      if (displayedHits.length === 0) return;
+      if (visibleHits.length === 0) return;
 
-      if (e.key === ' ' && selectedHit) {
+      if (e.key === ' ' && activeInspectorHit) {
         e.preventDefault();
         if (onQuickLook) {
-          void onQuickLook(selectedHit);
+          void onQuickLook(activeInspectorHit);
         } else {
-          void onOpenHit(selectedHit);
+          void onOpenHit(activeInspectorHit);
         }
         return;
       }
 
-      if (e.key === 'Enter' && selectedHit && !(e.target instanceof HTMLButtonElement)) {
+      if (e.key === 'Enter' && activeInspectorHit && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
-        void onOpenHit(selectedHit);
+        void onOpenHit(activeInspectorHit);
         return;
       }
 
@@ -661,26 +818,28 @@ export function AiWorkbenchShell({
       if (delta === 0) return;
 
       e.preventDefault();
-      const currentIdx = selectedHit
-        ? displayedHits.findIndex((h) => h.path === selectedHit.path)
+      const currentIdx = activeInspectorHit
+        ? visibleHits.findIndex((h) => h.path === activeInspectorHit.path)
         : -1;
       const nextIdx =
         currentIdx < 0
           ? 0
-          : (currentIdx + delta + displayedHits.length) % displayedHits.length;
-      setSelectedHit(displayedHits[nextIdx] ?? null);
+          : (currentIdx + delta + visibleHits.length) % visibleHits.length;
+      setSelectedHit(visibleHits[nextIdx] ?? null);
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    displayedHits,
+    activeInspectorHit,
+    isCompareModalOpen,
     isDraggingImage,
     isGlobalDragging,
     onOpenHit,
     onQuickLook,
     selectedHit,
     viewMode,
+    visibleHits,
   ]);
 
   const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>): void => {
@@ -796,6 +955,31 @@ export function AiWorkbenchShell({
     }
   };
 
+  const handleSelectTag = (tag: string | null): void => {
+    const nextTag =
+      tag && selectedTag?.toLowerCase() === tag.toLowerCase() ? null : tag;
+    setSelectedTag(nextTag);
+    setBrowseOffset(0);
+    if (nextTag && (viewMode === 'clusters' || viewMode === 'map')) {
+      setViewMode('grid');
+    }
+    if (isSearchMode) {
+      triggerSearch({ tag: nextTag });
+    }
+  };
+
+  const handleToggleStarredOnly = (): void => {
+    const next = !starredOnly;
+    setStarredOnly(next);
+    setBrowseOffset(0);
+    if (next && (viewMode === 'clusters' || viewMode === 'map')) {
+      setViewMode('grid');
+    }
+    if (isSearchMode) {
+      triggerSearch({ starred_only: next });
+    }
+  };
+
   const handleToleranceChange = (value: number): void => {
     setColorTolerance(value);
     if (selectedColor && isSearchMode) {
@@ -846,8 +1030,11 @@ export function AiWorkbenchShell({
     setSelectedModalities([]);
     setSelectedFolder(null);
     setSelectedColor(null);
+    setSelectedTag(null);
+    setStarredOnly(false);
     setActiveSimilarPath(null);
     setActiveRefFile(null);
+    setShowWeakHits(false);
     setHasExplicitSearch(false);
     setBrowseOffset(0);
   };
@@ -883,7 +1070,13 @@ export function AiWorkbenchShell({
   };
 
   const hasActiveFilterChips = Boolean(
-    selectedColor || selectedFolder || selectedModalities.length > 0 || activeSimilarPath || activeRefFile,
+    selectedColor ||
+      selectedFolder ||
+      selectedTag ||
+      starredOnly ||
+      selectedModalities.length > 0 ||
+      activeSimilarPath ||
+      activeRefFile,
   );
 
   const showDropZone = dropZoneOpen || Boolean(activeSimilarPath || activeRefFile);
@@ -1268,6 +1461,37 @@ export function AiWorkbenchShell({
                     </button>
                   </span>
                 ) : null}
+                {starredOnly ? (
+                  <span className="velo-ai-filter-chip">
+                    <span>★ 仅看收藏</span>
+                    <button
+                      type="button"
+                      className="velo-ai-filter-chip__x"
+                      aria-label="清除收藏筛选"
+                      onClick={handleToggleStarredOnly}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : null}
+                {selectedTag ? (
+                  <span className="velo-ai-filter-chip">
+                    <span>#{selectedTag}</span>
+                    <button
+                      type="button"
+                      className="velo-ai-filter-chip__x"
+                      aria-label="清除标签筛选"
+                      onClick={() => handleSelectTag(null)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ) : null}
+                {hasOnlyWeakMatches ? (
+                  <span className="velo-ai-badge velo-ai-badge--warn">
+                    无高置信匹配 · 仅显示弱相关参考
+                  </span>
+                ) : null}
               </div>
 
               <span>
@@ -1406,11 +1630,16 @@ export function AiWorkbenchShell({
                     selectedModalities={selectedModalities}
                     selectedColorHex={selectedColor}
                     selectedFolder={selectedFolder}
+                    selectedTag={selectedTag}
+                    starredOnly={starredOnly}
+                    autoWatchEnabled={Boolean(config.auto_watch_folders ?? true)}
                     isLoading={isLoadingInsights}
                     isRetrying={isRetryingFailed}
                     onToggleModality={handleOverviewToggleModality}
                     onSelectColor={handleSelectColor}
                     onSelectFolder={handleSelectFolder}
+                    onSelectTag={handleSelectTag}
+                    onToggleStarredOnly={handleToggleStarredOnly}
                     onPauseIndex={onPauseIndex}
                     onResumeIndex={onResumeIndex}
                     onRetryFailed={onRetryFailed}
@@ -1502,21 +1731,55 @@ export function AiWorkbenchShell({
                 ) : viewMode === 'grid' ? (
                   <>
                     <div className="velo-ai-gallery" data-testid="ai-results-grid">
-                      {displayedHits.map((hit) => {
+                      {visibleHits.map((hit) => {
                         const locBadge = formatLocationBadge(hit);
                         const confidence = isSearchMode ? computeConfidencePct(hit) : null;
-                        const isSelected = selectedHit?.path === hit.path;
+                        const isSelected = activeInspectorHit?.path === hit.path;
+                        const isChecked = multiSelectedSet.has(hit.path);
                         const folder = parentFolderName(hit.path);
                         return (
                           <article
                             key={`${hit.path}-${hit.loc ?? 'root'}`}
-                            className={`velo-ai-gcard${isSelected ? ' is-selected' : ''}`}
+                            className={`velo-ai-gcard${isSelected ? ' is-selected' : ''}${
+                              isChecked ? ' is-checked' : ''
+                            }`}
                             data-testid="ai-gallery-card"
-                            onClick={() => setSelectedHit(hit)}
+                            onClick={(e) => {
+                              if (e.metaKey || e.ctrlKey) {
+                                e.preventDefault();
+                                toggleMultiSelect(hit.path);
+                                return;
+                              }
+                              setSelectedHit(hit);
+                            }}
                             onDoubleClick={() => void onOpenHit(hit)}
                           >
                             <div className="velo-ai-gcard__media">
                               {renderThumbnailContent(hit, 'velo-ai-gcard__img')}
+
+                              <button
+                                type="button"
+                                className={`velo-ai-gcard__check${isChecked ? ' is-checked' : ''}`}
+                                aria-label={isChecked ? `取消多选 ${hit.filename}` : `多选 ${hit.filename}`}
+                                aria-pressed={isChecked}
+                                title="勾选以并排对比或批量打标签（也可 ⌘+点击）"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleMultiSelect(hit.path);
+                                }}
+                              >
+                                {isChecked ? '✓' : ''}
+                              </button>
+
+                              {hit.starred ? (
+                                <span
+                                  className="velo-ai-gcard__star"
+                                  title="已收藏"
+                                  aria-label="已收藏"
+                                >
+                                  ★
+                                </span>
+                              ) : null}
 
                               {(confidence != null || locBadge) ? (
                                 <div className="velo-ai-gcard__top-overlay">
@@ -1586,8 +1849,25 @@ export function AiWorkbenchShell({
 
                             <div className="velo-ai-gcard__body">
                               <div className="velo-ai-gcard__title" title={hit.filename}>
-                                {hit.filename}
+                                {renderHighlightedText(hit.filename, highlightTerms)}
                               </div>
+                              {hit.tags && hit.tags.length > 0 ? (
+                                <div className="velo-ai-gcard__tags">
+                                  {hit.tags.slice(0, 3).map((tag) => (
+                                    <button
+                                      key={tag}
+                                      type="button"
+                                      className="velo-ai-tag-chip velo-ai-tag-chip--xs"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleSelectTag(tag);
+                                      }}
+                                    >
+                                      #{tag}
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
                               <div className="velo-ai-gcard__meta">
                                 <span className="velo-ai-gcard__folder" title={hit.path}>
                                   {folder || AI_MODALITY_LABELS[hit.modality]}
@@ -1613,6 +1893,21 @@ export function AiWorkbenchShell({
                       })}
                     </div>
 
+                    {isSearchMode && weakTailCount > 0 ? (
+                      <div className="velo-ai-weak-fold">
+                        <button
+                          type="button"
+                          className="velo-btn velo-btn--secondary velo-btn--xs"
+                          data-testid="ai-weak-fold-btn"
+                          onClick={() => setShowWeakHits((prev) => !prev)}
+                        >
+                          {showWeakHits
+                            ? `收起 ${weakTailCount} 条弱相关结果`
+                            : `展开 ${weakTailCount} 条弱相关结果`}
+                        </button>
+                      </div>
+                    ) : null}
+
                     {!isSearchMode && browseResponse?.has_more ? (
                       <div className="velo-ai-load-more">
                         <button
@@ -1629,18 +1924,41 @@ export function AiWorkbenchShell({
                 ) : (
                   <>
                     <div className="velo-ai-list" data-testid="ai-results-list">
-                      {displayedHits.map((hit) => {
+                      {visibleHits.map((hit) => {
                         const locBadge = formatLocationBadge(hit);
                         const confidence = isSearchMode ? computeConfidencePct(hit) : null;
-                        const isSelected = selectedHit?.path === hit.path;
+                        const isSelected = activeInspectorHit?.path === hit.path;
+                        const isChecked = multiSelectedSet.has(hit.path);
                         return (
                           <article
                             key={`${hit.path}-${hit.loc ?? 'root'}`}
-                            className={`velo-ai-lrow${isSelected ? ' is-selected' : ''}`}
+                            className={`velo-ai-lrow${isSelected ? ' is-selected' : ''}${
+                              isChecked ? ' is-checked' : ''
+                            }`}
                             data-testid="ai-list-row"
-                            onClick={() => setSelectedHit(hit)}
+                            onClick={(e) => {
+                              if (e.metaKey || e.ctrlKey) {
+                                e.preventDefault();
+                                toggleMultiSelect(hit.path);
+                                return;
+                              }
+                              setSelectedHit(hit);
+                            }}
                             onDoubleClick={() => void onOpenHit(hit)}
                           >
+                            <button
+                              type="button"
+                              className={`velo-ai-lrow__check${isChecked ? ' is-checked' : ''}`}
+                              aria-label={isChecked ? `取消多选 ${hit.filename}` : `多选 ${hit.filename}`}
+                              aria-pressed={isChecked}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleMultiSelect(hit.path);
+                              }}
+                            >
+                              {isChecked ? '✓' : ''}
+                            </button>
+
                             <div className="velo-ai-lrow__thumb">
                               {renderThumbnailContent(hit, 'velo-ai-card__img')}
                             </div>
@@ -1648,7 +1966,8 @@ export function AiWorkbenchShell({
                             <div className="velo-ai-list-item__content">
                               <div className="velo-ai-list-item__top">
                                 <span className="velo-ai-card__title" title={hit.filename}>
-                                  {hit.filename}
+                                  {hit.starred ? '★ ' : ''}
+                                  {renderHighlightedText(hit.filename, highlightTerms)}
                                 </span>
                                 {confidence != null ? (
                                   <span className="velo-ai-lrow__score">{confidence}%</span>
@@ -1688,12 +2007,27 @@ export function AiWorkbenchShell({
                                 {locBadge ? (
                                   <span className="velo-ai-source-badge">{locBadge}</span>
                                 ) : null}
+                                {hit.tags?.slice(0, 3).map((tag) => (
+                                  <button
+                                    key={tag}
+                                    type="button"
+                                    className="velo-ai-tag-chip velo-ai-tag-chip--xs"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSelectTag(tag);
+                                    }}
+                                  >
+                                    #{tag}
+                                  </button>
+                                ))}
                               </div>
                               <div className="velo-ai-card__path" title={hit.path}>
                                 {hit.path}
                               </div>
                               {hit.excerpt ? (
-                                <div className="velo-ai-card__excerpt">{hit.excerpt}</div>
+                                <div className="velo-ai-card__excerpt">
+                                  {renderHighlightedText(hit.excerpt, highlightTerms)}
+                                </div>
                               ) : null}
                             </div>
 
@@ -1748,6 +2082,21 @@ export function AiWorkbenchShell({
                       })}
                     </div>
 
+                    {isSearchMode && weakTailCount > 0 ? (
+                      <div className="velo-ai-weak-fold">
+                        <button
+                          type="button"
+                          className="velo-btn velo-btn--secondary velo-btn--xs"
+                          data-testid="ai-weak-fold-btn"
+                          onClick={() => setShowWeakHits((prev) => !prev)}
+                        >
+                          {showWeakHits
+                            ? `收起 ${weakTailCount} 条弱相关结果`
+                            : `展开 ${weakTailCount} 条弱相关结果`}
+                        </button>
+                      </div>
+                    ) : null}
+
                     {!isSearchMode && browseResponse?.has_more ? (
                       <div className="velo-ai-load-more">
                         <button
@@ -1765,16 +2114,90 @@ export function AiWorkbenchShell({
               </>
             )}
           </div>
+
+          {/* Floating Multi-Select Batch Action Bar */}
+          {multiSelectedPaths.length > 0 && isReadyToExplore ? (
+            <div className="velo-ai-batch-bar" data-testid="ai-batch-bar" role="region" aria-label="多选批量操作">
+              <span className="velo-ai-batch-bar__count">
+                已选 <strong>{multiSelectedPaths.length}</strong> 项
+              </span>
+              {batchNotice ? (
+                <span className="velo-ai-badge velo-ai-badge--ready">{batchNotice}</span>
+              ) : null}
+
+              <button
+                type="button"
+                className="velo-btn velo-btn--primary velo-btn--xs"
+                disabled={multiSelectedHits.length < 2}
+                title={
+                  multiSelectedHits.length < 2
+                    ? '至少勾选 2 项即可并排对比（最多 4 项）'
+                    : '并排对比所选素材'
+                }
+                onClick={() => setCompareOpen(true)}
+              >
+                并排对比 ({Math.min(multiSelectedHits.length, 4)}张)
+              </button>
+
+              {onBatchAddTag ? (
+                <div className="velo-ai-batch-bar__tag-group">
+                  <input
+                    type="text"
+                    className="velo-ai-input velo-ai-batch-bar__tag-input"
+                    aria-label="批量添加标签"
+                    placeholder="批量打标签如 掐丝珐琅…"
+                    value={batchTagInput}
+                    onChange={(e) => setBatchTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleBatchAddTagSubmit();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="velo-btn velo-btn--secondary velo-btn--xs"
+                    disabled={!batchTagInput.trim()}
+                    onClick={() => void handleBatchAddTagSubmit()}
+                  >
+                    打标签
+                  </button>
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                className="velo-btn velo-btn--ghost velo-btn--xs"
+                onClick={() => void handleCopyBatchPaths()}
+              >
+                复制路径
+              </button>
+              <button
+                type="button"
+                className="velo-btn velo-btn--ghost velo-btn--xs"
+                onClick={() => {
+                  setMultiSelectedPaths([]);
+                  setCompareOpen(false);
+                }}
+              >
+                取消多选
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Split-Pane Inspector Drawer */}
-        {selectedHit && isReadyToExplore ? (
+        {activeInspectorHit && isReadyToExplore ? (
           <div className="velo-ai-split__inspector" data-testid="ai-inspector-pane">
             <AiResultInspector
-              hit={selectedHit}
+              hit={activeInspectorHit}
               selectedColorHex={selectedColor}
+              highlightTerms={highlightTerms}
               onClose={() => setSelectedHit(null)}
               onSelectColor={(hex) => handleSelectColor(hex)}
+              onSelectTag={(tag) => handleSelectTag(tag)}
+              onSaveAnnotation={onSaveAnnotation ? handleSaveInspectorAnnotation : undefined}
               onFindSimilar={(hit) => handleFindSimilarHit(hit)}
               onCopyImage={onCopyImage}
               onOpenHit={onOpenHit}
@@ -1784,6 +2207,25 @@ export function AiWorkbenchShell({
           </div>
         ) : null}
       </div>
+
+      {/* Side-by-Side Visual Compare Modal (2–4 selected items) */}
+      {isCompareModalOpen ? (
+        <AiCompareModal
+          items={multiSelectedHits}
+          onClose={() => setCompareOpen(false)}
+          onRemoveItem={(path) => {
+            setMultiSelectedPaths((prev) => {
+              const next = prev.filter((p) => p !== path);
+              if (next.length < 2) setCompareOpen(false);
+              return next;
+            });
+          }}
+          onOpenHit={onOpenHit}
+          onCopyImage={onCopyImage}
+          onFindSimilar={handleFindSimilarHit}
+          onSelectColor={(hex) => handleSelectColor(hex)}
+        />
+      ) : null}
     </div>
   );
 }

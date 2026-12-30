@@ -3113,3 +3113,456 @@
     font-size: 11px;
   }
 }
+
+/* ============================================================================
+ * Velo 2.0 Deep Polish: Highlight, Tags/Notes, Starred, Batch Bar & Compare Modal
+ * ============================================================================ */
+
+.velo-ai-highlight {
+  background: rgba(245, 158, 11, 0.28);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.velo-ai-inspector__header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.velo-ai-star-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--velo-hairline);
+  background: var(--velo-surface-control);
+  color: var(--velo-text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.velo-ai-star-btn:hover {
+  color: #d97706;
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.velo-ai-star-btn.is-starred {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.velo-ai-star-pill.is-active {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  .velo-ai-star-pill.is-active {
+    color: #fbbf24;
+  }
+}
+
+:root[data-theme='dark'] .velo-ai-star-pill.is-active {
+  color: #fbbf24;
+}
+
+.velo-ai-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(var(--velo-accent-rgb), 0.11);
+  border: 1px solid rgba(var(--velo-accent-rgb), 0.24);
+  color: var(--velo-text);
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.velo-ai-tag-chip--xs {
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
+.velo-ai-tag-chip--editable {
+  padding-right: 4px;
+  cursor: default;
+}
+
+.velo-ai-tag-chip__label {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.velo-ai-tag-chip__remove {
+  border: none;
+  background: transparent;
+  color: var(--velo-text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.velo-ai-tag-chip__remove:hover {
+  color: var(--velo-text);
+}
+
+.velo-ai-inspector__tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.velo-ai-inspector__tag-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.velo-ai-inspector__tag-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.velo-ai-inspector__preset-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.velo-ai-preset-tag-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--velo-border);
+  background: transparent;
+  color: var(--velo-text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.velo-ai-preset-tag-btn:hover {
+  border-style: solid;
+  border-color: rgba(var(--velo-accent-rgb), 0.5);
+  color: var(--velo-text);
+}
+
+.velo-ai-inspector__note-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 48px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--velo-border);
+  background: var(--velo-surface-content);
+  color: var(--velo-text);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.velo-ai-inspector__note-input:focus {
+  outline: none;
+  border-color: rgba(var(--velo-accent-rgb), 0.72);
+  box-shadow: 0 0 0 2px rgba(var(--velo-accent-rgb), 0.14);
+}
+
+.velo-ai-gcard__check,
+.velo-ai-lrow__check {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.75);
+  background: rgba(15, 23, 42, 0.42);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.velo-ai-gcard__check {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 4;
+  opacity: 0;
+  backdrop-filter: blur(6px);
+}
+
+.velo-ai-gcard:hover .velo-ai-gcard__check,
+.velo-ai-gcard.is-checked .velo-ai-gcard__check,
+.velo-ai-gcard__check:focus-visible {
+  opacity: 1;
+}
+
+.velo-ai-lrow__check {
+  flex-shrink: 0;
+  border-color: var(--velo-border);
+  background: var(--velo-surface-content);
+  color: transparent;
+}
+
+.velo-ai-gcard__check.is-checked,
+.velo-ai-lrow__check.is-checked {
+  background: rgb(var(--velo-accent-rgb));
+  border-color: rgb(var(--velo-accent-rgb));
+  color: #fff;
+}
+
+.velo-ai-gcard.is-checked,
+.velo-ai-lrow.is-checked {
+  border-color: rgba(var(--velo-accent-rgb), 0.72);
+  box-shadow: 0 0 0 2px rgba(var(--velo-accent-rgb), 0.16);
+}
+
+.velo-ai-gcard__star {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.56);
+  color: #fbbf24;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.velo-ai-gcard__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.velo-ai-weak-fold {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+
+.velo-ai-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--velo-hairline);
+  background: var(--velo-surface-content-alt);
+  backdrop-filter: blur(12px);
+}
+
+.velo-ai-batch-bar__count {
+  font-size: 12px;
+  color: var(--velo-text);
+}
+
+.velo-ai-batch-bar__tag-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.velo-ai-batch-bar__tag-input {
+  width: 170px;
+  height: 24px;
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.velo-ai-compare-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.velo-ai-compare-modal {
+  width: min(1160px, 95vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--velo-border);
+  background: var(--velo-surface-content);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
+  overflow: hidden;
+}
+
+.velo-ai-compare-modal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--velo-hairline);
+  background: var(--velo-surface-content-alt);
+}
+
+.velo-ai-compare-modal__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--velo-text);
+}
+
+.velo-ai-compare-modal__sub {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--velo-text-muted);
+}
+
+.velo-ai-compare-grid {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+}
+
+.velo-ai-compare-grid--cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.velo-ai-compare-grid--cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.velo-ai-compare-grid--cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.velo-ai-compare-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--velo-hairline);
+  background: var(--velo-surface-content-alt);
+  min-width: 0;
+}
+
+.velo-ai-compare-col__media {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--velo-surface-well);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.velo-ai-compare-col__img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.velo-ai-compare-col__remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(15, 23, 42, 0.65);
+  color: #fff;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.velo-ai-compare-col__score {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.velo-ai-compare-col__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.velo-ai-compare-col__name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--velo-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.velo-ai-compare-col__specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--velo-text-muted);
+}
+
+.velo-ai-compare-col__ribbon {
+  height: 10px;
+}
+
+.velo-ai-compare-col__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.velo-ai-compare-col__note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--velo-text-secondary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.velo-ai-compare-col__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

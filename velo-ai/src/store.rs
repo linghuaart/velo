@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,7 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::EMBEDDING_DIM;
 use crate::cjk::tokenize_for_fts;
 use crate::types::{
-    DominantColor, FailedFileItem, FileModality, FolderIndexSummary, IndexStats,
+    DominantColor, FailedFileItem, FileAnnotation, FileModality, FolderIndexSummary, IndexStats,
+    TagCount,
 };
 
 const SCHEMA_VERSION: &str = "1";
@@ -169,6 +171,54 @@ fn parse_colors(json: Option<&str>) -> Vec<DominantColor> {
         .unwrap_or_default()
 }
 
+fn parse_tags_json(json: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(json).unwrap_or_default()
+}
+
+fn normalize_tags(tags: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in tags {
+        let clean = raw.trim().trim_start_matches('#').trim().to_string();
+        if !clean.is_empty() && !out.iter().any(|t: &String| t.eq_ignore_ascii_case(&clean)) {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+fn build_annotation_fts_from_slice(tags: &[String], note: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    for t in tags {
+        parts.push(t.as_str());
+    }
+    if let Some(n) = note
+        && !n.trim().is_empty()
+    {
+        parts.push(n.trim());
+    }
+    parts.join(" ")
+}
+
+fn sync_annotation_fts_only_tx(
+    tx: &rusqlite::Transaction<'_>,
+    path: &str,
+    tags: &[String],
+    note: Option<&str>,
+) -> Result<()> {
+    tx.execute("DELETE FROM file_annotations_fts WHERE path = ?1", params![path])?;
+    let ann_text = build_annotation_fts_from_slice(tags, note);
+    if !ann_text.is_empty() {
+        let ann_tok = tokenize_for_fts(&ann_text);
+        if !ann_tok.is_empty() {
+            tx.execute(
+                "INSERT INTO file_annotations_fts (path, ann_tok) VALUES (?1, ?2)",
+                params![path, ann_tok],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn path_is_under_root(path: &str, root: &str) -> bool {
     let norm_root = root.trim_end_matches('/');
     if norm_root.is_empty() {
@@ -280,6 +330,20 @@ impl IndexStore {
                 ocr_tok,
                 tokenize='unicode61 tokenchars ''-_'''
             );
+
+            CREATE TABLE IF NOT EXISTS file_annotations (
+                path TEXT PRIMARY KEY,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                note TEXT,
+                starred INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS file_annotations_fts USING fts5(
+                path UNINDEXED,
+                ann_tok,
+                tokenize='unicode61 tokenchars ''-_'''
+            );
             ",
         )
         .context("failed to initialize velo-ai SQLite schema")?;
@@ -294,10 +358,40 @@ impl IndexStore {
              ON CONFLICT(key) DO NOTHING",
             params!["embedding_dim", EMBEDDING_DIM.to_string()],
         )?;
+
+        // Backfill file_annotations_fts once when upgrading an existing index database.
+        let ann_rows_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM file_annotations", [], |r| r.get(0))?;
+        let ann_fts_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM file_annotations_fts", [], |r| r.get(0))?;
+        if ann_rows_count > 0 && ann_fts_count == 0 {
+            let mut stmt = conn.prepare("SELECT path, tags_json, note FROM file_annotations")?;
+            let existing: Vec<(String, String, Option<String>)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for (path, tags_json, note) in existing {
+                let tags = parse_tags_json(&tags_json);
+                let ann_text = build_annotation_fts_from_slice(&tags, note.as_deref());
+                if !ann_text.is_empty() {
+                    let ann_tok = tokenize_for_fts(&ann_text);
+                    if !ann_tok.is_empty() {
+                        conn.execute(
+                            "INSERT INTO file_annotations_fts (path, ann_tok) VALUES (?1, ?2)",
+                            params![path, ann_tok],
+                        )?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Returns `true` if `path` is missing from the index, failed/pending, or its `mtime`/`size` changed.
+    /// Returns `true` if `path` is missing from the index, pending, or its `mtime`/`size` changed.
+    ///
+    /// Files recorded as `state = 'failed'` with unchanged `(mtime, size)` return `false` so
+    /// background auto-watch / incremental passes never spin in an infinite retry loop on corrupt
+    /// files. Explicit `reset_failed_files()` (sets `state = 'pending'`) or `force_reindex` re-runs them.
     pub fn needs_reindex(&self, path: &str, mtime: i64, size: u64) -> Result<bool> {
         let conn = self.conn.lock();
         let row: Option<(i64, i64, String)> = conn
@@ -309,7 +403,10 @@ impl IndexStore {
             .optional()?;
         match row {
             Some((old_mtime, old_size, state)) => {
-                Ok(state != "indexed" || old_mtime != mtime || old_size != size as i64)
+                if old_mtime != mtime || old_size != size as i64 {
+                    return Ok(true);
+                }
+                Ok(state != "indexed" && state != "failed")
             }
             None => Ok(true),
         }
@@ -626,7 +723,8 @@ impl IndexStore {
         Ok((matrix, metas, EMBEDDING_DIM))
     }
 
-    /// Runs an FTS5 BM25 keyword query over preprocessed filename + body + OCR tokens.
+    /// Runs an FTS5 BM25 keyword query over preprocessed filename + body + OCR tokens,
+    /// combined with user annotations (`file_annotations_fts`) without ever mutating body tokens.
     pub fn fts_search(&self, fts_query: &str, limit: usize) -> Result<Vec<FtsHit>> {
         if limit == 0 || fts_query.trim().is_empty() {
             return Ok(Vec::new());
@@ -673,6 +771,54 @@ impl IndexStore {
         for row in rows {
             hits.push(row?);
         }
+
+        // Also search dedicated user annotation FTS table (`tags` + `note`).
+        let mut ann_stmt = conn.prepare(
+            "SELECT COALESCE((SELECT s.id FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1), 0) AS seg_id,
+                    f.id, f.path, f.filename, f.folder_root, f.modality,
+                    (SELECT s.loc FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1),
+                    (SELECT s.loc_end FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1),
+                    COALESCE(a.note, (SELECT s.excerpt FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1)),
+                    (SELECT s.ocr_text FROM segments s WHERE s.file_id = f.id ORDER BY s.id ASC LIMIT 1),
+                    bm25(file_annotations_fts, 0.0, 2.5) AS rank,
+                    f.mtime, f.size, f.width, f.height, f.colors_json
+             FROM file_annotations_fts
+             JOIN files f ON f.path = file_annotations_fts.path
+             LEFT JOIN file_annotations a ON a.path = f.path
+             WHERE file_annotations_fts MATCH ?1 AND f.state = 'indexed'
+             ORDER BY rank ASC
+             LIMIT ?2",
+        )?;
+
+        let ann_rows = ann_stmt.query_map(params![fts_query, limit as i64], |r| {
+            let colors_json: Option<String> = r.get(15)?;
+            let width: Option<i64> = r.get(13)?;
+            let height: Option<i64> = r.get(14)?;
+            Ok(FtsHit {
+                segment_id: r.get(0)?,
+                file_id: r.get(1)?,
+                path: r.get(2)?,
+                filename: r.get(3)?,
+                folder_root: r.get(4)?,
+                modality: FileModality::from_db_str(&r.get::<_, String>(5)?),
+                loc: r.get(6)?,
+                loc_end: r.get(7)?,
+                excerpt: r.get(8)?,
+                ocr_text: r.get(9)?,
+                bm25_score: r.get(10)?,
+                modified_ts: r.get(11)?,
+                size_bytes: r.get::<_, i64>(12)?.max(0) as u64,
+                width: width.map(|v| v.max(0) as u32),
+                height: height.map(|v| v.max(0) as u32),
+                dominant_colors: parse_colors(colors_json.as_deref()),
+            })
+        })?;
+        for row in ann_rows {
+            hits.push(row?);
+        }
+
+        hits.sort_by(|a, b| a.bm25_score.total_cmp(&b.bm25_score));
+        hits.truncate(limit);
         Ok(hits)
     }
 
@@ -710,7 +856,7 @@ impl IndexStore {
         Ok(out)
     }
 
-    /// Wipes all indexed files, segments, and FTS5 entries while keeping schema intact.
+    /// Wipes all indexed files, segments, and FTS5 entries while preserving user annotations.
     pub fn clear_all(&self) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -719,6 +865,188 @@ impl IndexStore {
         tx.execute("DELETE FROM files", [])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Loads all persisted file annotations keyed by absolute file path.
+    pub fn load_annotations_map(&self) -> Result<HashMap<String, FileAnnotation>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT path, tags_json, note, starred, updated_at FROM file_annotations",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let path: String = r.get(0)?;
+            let tags_json: String = r.get(1)?;
+            let note: Option<String> = r.get(2)?;
+            let starred: i64 = r.get(3)?;
+            let updated_at: i64 = r.get(4)?;
+            Ok(FileAnnotation {
+                path,
+                tags: parse_tags_json(&tags_json),
+                note,
+                starred: starred != 0,
+                updated_at,
+            })
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let ann = row?;
+            map.insert(ann.path.clone(), ann);
+        }
+        Ok(map)
+    }
+
+    /// Fetches a single file's user annotation if present.
+    pub fn get_annotation(&self, path: &str) -> Result<Option<FileAnnotation>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT path, tags_json, note, starred, updated_at FROM file_annotations WHERE path = ?1",
+            params![path],
+            |r| {
+                let tags_json: String = r.get(1)?;
+                Ok(FileAnnotation {
+                    path: r.get(0)?,
+                    tags: parse_tags_json(&tags_json),
+                    note: r.get(2)?,
+                    starred: r.get::<_, i64>(3)? != 0,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Creates or updates user tags, note, and star status for `path`, and immediately syncs
+    /// its FTS5 tokens so custom domain words (e.g. 掐丝珐琅, 烧蓝, SKU) are searchable at once.
+    pub fn set_file_annotation(
+        &self,
+        path: &str,
+        tags: Vec<String>,
+        note: Option<String>,
+        starred: bool,
+    ) -> Result<FileAnnotation> {
+        let clean_tags = normalize_tags(tags);
+        let clean_note = note
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        let now = now_unix_secs();
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        if clean_tags.is_empty() && clean_note.is_none() && !starred {
+            tx.execute("DELETE FROM file_annotations WHERE path = ?1", params![path])?;
+        } else {
+            let tags_json = serde_json::to_string(&clean_tags)?;
+            tx.execute(
+                "INSERT INTO file_annotations (path, tags_json, note, starred, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(path) DO UPDATE SET
+                    tags_json = excluded.tags_json,
+                    note = excluded.note,
+                    starred = excluded.starred,
+                    updated_at = excluded.updated_at",
+                params![path, tags_json, clean_note, i64::from(starred), now],
+            )?;
+        }
+
+        // Sync dedicated annotation FTS table (never overwrites document body in segments_fts!).
+        sync_annotation_fts_only_tx(&tx, path, &clean_tags, clean_note.as_deref())?;
+        tx.commit()?;
+
+        Ok(FileAnnotation {
+            path: path.to_string(),
+            tags: clean_tags,
+            note: clean_note,
+            starred,
+            updated_at: now,
+        })
+    }
+
+    /// Adds a single normalized tag to multiple file paths at once, syncing FTS5 immediately.
+    pub fn batch_add_tag(&self, paths: &[String], tag: &str) -> Result<usize> {
+        let clean = tag.trim().trim_start_matches('#').trim().to_string();
+        if clean.is_empty() || paths.is_empty() {
+            return Ok(0);
+        }
+        let now = now_unix_secs();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut updated = 0usize;
+
+        for path in paths {
+            let p = path.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let existing: Option<(String, Option<String>, i64)> = tx
+                .query_row(
+                    "SELECT tags_json, note, starred FROM file_annotations WHERE path = ?1",
+                    params![p],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+
+            let (mut tags, note, starred) = match existing {
+                Some((tj, n, s)) => (parse_tags_json(&tj), n, s != 0),
+                None => (Vec::new(), None, false),
+            };
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(&clean)) {
+                tags.push(clean.clone());
+                let tags_json = serde_json::to_string(&tags)?;
+                tx.execute(
+                    "INSERT INTO file_annotations (path, tags_json, note, starred, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(path) DO UPDATE SET
+                        tags_json = excluded.tags_json,
+                        updated_at = excluded.updated_at",
+                    params![p, tags_json, note, i64::from(starred), now],
+                )?;
+                sync_annotation_fts_only_tx(&tx, p, &tags, note.as_deref())?;
+                updated += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Lists all tags currently attached to indexed files, sorted by frequency descending.
+    pub fn list_all_tags(&self) -> Result<Vec<TagCount>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT a.tags_json
+             FROM file_annotations a
+             JOIN files f ON f.path = a.path
+             WHERE f.state = 'indexed'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for row in rows {
+            for tag in parse_tags_json(&row?) {
+                *counts.entry(tag).or_insert(0) += 1;
+            }
+        }
+        let mut out: Vec<TagCount> = counts
+            .into_iter()
+            .map(|(tag, count)| TagCount { tag, count })
+            .collect();
+        out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+        Ok(out)
+    }
+
+    /// Counts how many currently indexed files are starred.
+    pub fn starred_count(&self) -> Result<usize> {
+        let conn = self.conn.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*)
+             FROM file_annotations a
+             JOIN files f ON f.path = a.path
+             WHERE f.state = 'indexed' AND a.starred != 0",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
     }
 
     /// Returns global index statistics.
@@ -1050,5 +1378,80 @@ mod tests {
         assert_eq!(pruned, 1);
         assert_eq!(store.stats().unwrap().total_files, 2);
         assert!(store.stats().unwrap().db_size_bytes > 0);
+    }
+
+    #[test]
+    fn annotation_preserves_full_document_body_beyond_excerpt_in_fts() {
+        let store = IndexStore::open_in_memory().unwrap();
+        let padding = "合同通用条款内容补充说明".repeat(40);
+        let full_body = format!("首页摘要内容 {padding} 尾页机密编号 SECRET-9981 蓝釉景泰蓝协议");
+        let short_excerpt = "首页摘要内容".to_string();
+
+        store
+            .upsert_file_with_segments(
+                &FileUpsert {
+                    path: "/docs/contract.docx".to_string(),
+                    filename: "contract.docx".to_string(),
+                    folder_root: "/docs".to_string(),
+                    modality: FileModality::Document,
+                    mtime: 200,
+                    size: 12_000,
+                    content_hash: None,
+                    dominant_colors: Vec::new(),
+                    width: None,
+                    height: None,
+                },
+                &[SegmentInput {
+                    segment_kind: "text".to_string(),
+                    modality: FileModality::Document,
+                    loc: Some(0.0),
+                    loc_end: None,
+                    excerpt: Some(short_excerpt),
+                    body_text: Some(full_body),
+                    ocr_text: None,
+                    vec: None,
+                }],
+            )
+            .unwrap();
+
+        // Adding tags/notes MUST NOT overwrite segments_fts.body_tok with short excerpt.
+        store
+            .set_file_annotation(
+                "/docs/contract.docx",
+                vec!["重要客户".to_string()],
+                Some("季度复购".to_string()),
+                true,
+            )
+            .unwrap();
+
+        let body_q = build_fts_query("SECRET-9981").unwrap();
+        let body_hits = store.fts_search(&body_q, 10).unwrap();
+        assert_eq!(body_hits.len(), 1);
+        assert_eq!(body_hits[0].path, "/docs/contract.docx");
+
+        let tag_q = build_fts_query("重要客户").unwrap();
+        let tag_hits = store.fts_search(&tag_q, 10).unwrap();
+        assert_eq!(tag_hits.len(), 1);
+        assert_eq!(tag_hits[0].path, "/docs/contract.docx");
+    }
+
+    #[test]
+    fn failed_file_with_unchanged_mtime_does_not_trigger_needs_reindex_until_reset() {
+        let store = IndexStore::open_in_memory().unwrap();
+        let path = "/enamel/corrupt.webp";
+
+        assert!(store.needs_reindex(path, 1000, 512).unwrap());
+        store
+            .mark_file_failed(path, "/enamel", FileModality::Image, 1000, 512, "decode error")
+            .unwrap();
+
+        // Same (mtime, size) must NOT spin auto-watch / incremental indexing.
+        assert!(!store.needs_reindex(path, 1000, 512).unwrap());
+        // Modified file DOES reindex.
+        assert!(store.needs_reindex(path, 1001, 512).unwrap());
+        assert!(store.needs_reindex(path, 1000, 513).unwrap());
+        // Explicit retry via reset_failed_files re-queues unchanged failed file.
+        assert_eq!(store.reset_failed_files().unwrap(), 1);
+        assert!(store.needs_reindex(path, 1000, 512).unwrap());
     }
 }

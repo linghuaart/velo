@@ -37,6 +37,7 @@ export type AiConfig = {
   code_folders: string[];
   enable_ocr: boolean;
   enable_media_audio_video: boolean;
+  auto_watch_folders?: boolean;
   mrl_dim: MrlDimension;
   idle_unload_secs: number;
 };
@@ -115,8 +116,23 @@ export type AiSearchRequest = {
   similar_to_path: string | null;
   query_image_base64: string | null;
   code_only: boolean;
+  tag?: string | null;
+  starred_only?: boolean;
   mrl_dim: number | null;
   limit: number;
+};
+
+export type FileAnnotation = {
+  path: string;
+  tags: string[];
+  note: string | null;
+  starred: boolean;
+  updated_at: number;
+};
+
+export type TagCount = {
+  tag: string;
+  count: number;
 };
 
 export type AiSearchHit = {
@@ -135,10 +151,15 @@ export type AiSearchHit = {
   size_bytes: number;
   width: number | null;
   height: number | null;
+  tags?: string[];
+  note?: string | null;
+  starred?: boolean;
 };
 
 export type AiSearchResponse = {
   hits: AiSearchHit[];
+  strong_count?: number;
+  matched_terms?: string[];
   elapsed_ms: number;
   embed_ms: number;
   search_ms: number;
@@ -218,9 +239,21 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   code_folders: [],
   enable_ocr: true,
   enable_media_audio_video: true,
+  auto_watch_folders: true,
   mrl_dim: 768,
   idle_unload_secs: 120,
 };
+
+export const AI_CRAFT_TAG_PRESETS: readonly string[] = [
+  '掐丝珐琅',
+  '烧蓝',
+  '景泰蓝',
+  '透明釉',
+  '爆款',
+  '待打样',
+  '新品',
+  '参考图',
+];
 
 export const AI_COLOR_PRESETS: readonly AiColorPreset[] = [
   { id: 'peacock-blue', label: '孔雀蓝', hex: '#1A7F8E' },
@@ -260,6 +293,8 @@ export function createEmptyAiSearchRequest(
     similar_to_path: null,
     query_image_base64: null,
     code_only: false,
+    tag: null,
+    starred_only: false,
     mrl_dim: null,
     limit: AI_DEFAULT_SEARCH_LIMIT,
     ...overrides,

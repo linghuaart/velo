@@ -14,8 +14,10 @@ import {
   type AiSearchHit,
   type AiSearchRequest,
   type AiSearchResponse,
+  type FileAnnotation,
   type FileModality,
   type ModelMirror,
+  type TagCount,
 } from '../types/ai';
 import type {
   AiBrowseRequest,
@@ -159,6 +161,12 @@ export type UseAiModuleResult = {
     colorHex?: string | null;
   }) => Promise<AiSearchResponse | null>;
   openHit: (hit: Pick<AiSearchHit, 'path' | 'loc' | 'modality'>) => Promise<void>;
+  setAnnotation: (
+    path: string,
+    payload: { tags: string[]; note: string | null; starred: boolean },
+  ) => Promise<FileAnnotation | null>;
+  batchAddTag: (paths: string[], tag: string) => Promise<number>;
+  listTags: () => Promise<TagCount[]>;
 };
 
 export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult {
@@ -825,6 +833,120 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
     [isTauri],
   );
 
+  const setAnnotation = useCallback(
+    async (
+      path: string,
+      payload: { tags: string[]; note: string | null; starred: boolean },
+    ): Promise<FileAnnotation | null> => {
+      if (!isTauri || !configRef.current.enabled) return null;
+      setError(null);
+      try {
+        const saved = await invoke<FileAnnotation>('ai_set_annotation', {
+          path,
+          tags: payload.tags,
+          note: payload.note,
+          starred: payload.starred,
+        });
+        const patchHit = (h: AiSearchHit): AiSearchHit =>
+          h.path === saved.path
+            ? { ...h, tags: saved.tags, note: saved.note, starred: saved.starred }
+            : h;
+        setSearchResponse((prev) => (prev ? { ...prev, hits: prev.hits.map(patchHit) } : prev));
+        setBrowseResponse((prev) => (prev ? { ...prev, hits: prev.hits.map(patchHit) } : prev));
+        setClustersResponse((prev) =>
+          prev
+            ? {
+                ...prev,
+                clusters: prev.clusters.map((c) => ({
+                  ...c,
+                  members: c.members.map(patchHit),
+                })),
+              }
+            : prev,
+        );
+        setVisualMapResponse((prev) =>
+          prev
+            ? {
+                ...prev,
+                points: prev.points.map((p) =>
+                  p.path === saved.path
+                    ? { ...p, tags: saved.tags, note: saved.note, starred: saved.starred }
+                    : p,
+                ),
+              }
+            : prev,
+        );
+        void getLibraryInsights();
+        return saved;
+      } catch (err) {
+        setError(toErrorMessage(err, '保存标签与备注失败'));
+        return null;
+      }
+    },
+    [getLibraryInsights, isTauri],
+  );
+
+  const batchAddTag = useCallback(
+    async (paths: string[], tag: string): Promise<number> => {
+      if (!isTauri || !configRef.current.enabled) return 0;
+      const clean = tag.trim().replace(/^#+/, '').trim();
+      if (!clean || paths.length === 0) return 0;
+      setError(null);
+      try {
+        const count = await invoke<number>('ai_batch_add_tag', { paths, tag: clean });
+        const pathSet = new Set(paths);
+        const appendTag = (h: AiSearchHit): AiSearchHit => {
+          if (!pathSet.has(h.path)) return h;
+          const prevTags = h.tags ?? [];
+          if (prevTags.some((t) => t.toLowerCase() === clean.toLowerCase())) return h;
+          return { ...h, tags: [...prevTags, clean] };
+        };
+        setSearchResponse((prev) => (prev ? { ...prev, hits: prev.hits.map(appendTag) } : prev));
+        setBrowseResponse((prev) => (prev ? { ...prev, hits: prev.hits.map(appendTag) } : prev));
+        setClustersResponse((prev) =>
+          prev
+            ? {
+                ...prev,
+                clusters: prev.clusters.map((c) => ({
+                  ...c,
+                  members: c.members.map(appendTag),
+                })),
+              }
+            : prev,
+        );
+        setVisualMapResponse((prev) =>
+          prev
+            ? {
+                ...prev,
+                points: prev.points.map((p) => {
+                  if (!pathSet.has(p.path)) return p;
+                  const prevTags = p.tags ?? [];
+                  if (prevTags.some((t) => t.toLowerCase() === clean.toLowerCase())) return p;
+                  return { ...p, tags: [...prevTags, clean] };
+                }),
+              }
+            : prev,
+        );
+        void getLibraryInsights();
+        return typeof count === 'number' ? count : 0;
+      } catch (err) {
+        setError(toErrorMessage(err, '批量打标签失败'));
+        return 0;
+      }
+    },
+    [getLibraryInsights, isTauri],
+  );
+
+  const listTags = useCallback(async (): Promise<TagCount[]> => {
+    if (!isTauri || !configRef.current.enabled) return [];
+    try {
+      const res = await invoke<TagCount[]>('ai_list_tags');
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
+  }, [isTauri]);
+
   return {
     config,
     status,
@@ -875,5 +997,8 @@ export function useAiModule(options: UseAiModuleOptions = {}): UseAiModuleResult
     searchByImageFile,
     searchClipboardImage,
     openHit,
+    setAnnotation,
+    batchAddTag,
+    listTags,
   };
 }

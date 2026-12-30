@@ -1901,6 +1901,10 @@ function App() {
                 onQuickLook={handleAiQuickLook}
                 onCopyImage={handleAiCopyImage}
                 onRevealInFinder={handleAiRevealInFinder}
+                onSaveAnnotation={async (path, payload) =>
+                  Boolean(await ai.setAnnotation(path, payload))
+                }
+                onBatchAddTag={ai.batchAddTag}
                 onOpenAiSettings={handleOpenAiSettings}
                 onStartIndex={ai.startIndex}
                 onPauseIndex={ai.pauseIndex}
