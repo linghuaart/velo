@@ -461,9 +461,11 @@ impl AiModuleState {
                             return Ok(false);
                         }
                         let store = active.ensure_store(&paths.index_db_path)?;
+                        let file_states =
+                            store.load_file_state_map().map_err(|e| e.to_string())?;
                         let any_new = discovered.iter().any(|df| {
                             let p = df.path.to_string_lossy();
-                            store.needs_reindex(&p, df.mtime, df.size).unwrap_or(false)
+                            state_map_needs_reindex(&file_states, p.as_ref(), df.mtime, df.size)
                         });
                         if any_new {
                             Ok(true)
@@ -1032,6 +1034,21 @@ impl Drop for IndexingExitGuard {
 // ============================================================================
 // End-to-End Multimodal Indexing Work Sink (`velo-ai` + `velo-ai-runtime`)
 // ============================================================================
+
+#[inline]
+fn state_map_needs_reindex(
+    states: &HashMap<String, (i64, u64, String)>,
+    path: &str,
+    mtime: i64,
+    size: u64,
+) -> bool {
+    match states.get(path) {
+        Some((old_mtime, old_size, state)) => {
+            *old_mtime != mtime || *old_size != size || (state != "indexed" && state != "failed")
+        }
+        None => true,
+    }
+}
 
 struct VeloIndexWorkSink {
     files_by_path: HashMap<String, DiscoveredFile>,
@@ -1969,14 +1986,19 @@ fn start_index_job(
 
             // Fast incremental pre-filter BEFORE spawning 1GB Multimodal llama-server:
             // skip already-indexed unchanged files so up-to-date passes complete in ~5ms!
+            let file_states = if force_reindex {
+                None
+            } else {
+                store.load_file_state_map().ok()
+            };
             let mut item_paths = Vec::with_capacity(discovered.len());
             let mut files_by_path = HashMap::with_capacity(discovered.len());
             for df in discovered {
                 let path_str = df.path.to_string_lossy().into_owned();
-                let should_process = force_reindex
-                    || store
-                        .needs_reindex(&path_str, df.mtime, df.size)
-                        .unwrap_or(true);
+                let should_process = match file_states.as_ref() {
+                    None => true,
+                    Some(states) => state_map_needs_reindex(states, &path_str, df.mtime, df.size),
+                };
                 if should_process {
                     item_paths.push(path_str.clone());
                     files_by_path.insert(path_str, df);

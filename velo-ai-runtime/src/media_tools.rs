@@ -286,13 +286,20 @@ pub fn clean_ocr_text(raw: &str) -> String {
     kept_lines.join("\n")
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct OcrSessionInner {
+    proc: Option<OcrDaemonProc>,
+    temp_dir: Option<ScopedTempDir>,
+}
+
 /// Persistent single-process macOS Vision OCR session for batch indexing.
 ///
 /// Reuses one warm Swift/Vision process across hundreds of images and scanned PDF pages
 /// (5x–10x faster than spawning a new process per image) and cleanly kills+reaps on `Drop`.
 pub struct VisionOcrSession {
     #[cfg(target_os = "macos")]
-    inner: Mutex<Option<OcrDaemonProc>>,
+    inner: Mutex<OcrSessionInner>,
     timeout: Duration,
 }
 
@@ -312,7 +319,7 @@ impl VisionOcrSession {
     pub fn with_timeout(timeout: Duration) -> Self {
         Self {
             #[cfg(target_os = "macos")]
-            inner: Mutex::new(None),
+            inner: Mutex::new(OcrSessionInner::default()),
             timeout,
         }
     }
@@ -321,8 +328,102 @@ impl VisionOcrSession {
     pub fn shutdown(&self) {
         #[cfg(target_os = "macos")]
         {
-            if let Some(proc) = self.inner.lock().take() {
+            let mut inner = self.inner.lock();
+            if let Some(proc) = inner.proc.take() {
                 proc.kill_and_reap();
+            }
+            inner.temp_dir.take();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ocr_path_locked(&self, guard: &mut Option<OcrDaemonProc>, path: &Path) -> Option<String> {
+        if !path.is_file() {
+            return None;
+        }
+        let path_str = path.to_str()?;
+        let req_line = serde_json::json!({ "path": path_str }).to_string();
+
+        if guard.is_none() {
+            let helper_bin =
+                ensure_swift_helper("velo-vision-ocr-daemon-v2", OCR_DAEMON_SWIFT_SOURCE)?;
+            let mut child = Command::new(helper_bin)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let Some(stdin) = child.stdin.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+            let Some(stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+            let (tx, rx) = mpsc::channel();
+            let spawned_reader = std::thread::Builder::new()
+                .name("velo-ocr-stdout".to_string())
+                .spawn(move || {
+                    let mut reader = BufReader::new(stdout);
+                    loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => {
+                                let _ = tx.send(None);
+                                break;
+                            }
+                            Ok(_) => {
+                                if tx.send(Some(line)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            if spawned_reader.is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            *guard = Some(OcrDaemonProc { child, stdin, rx });
+        }
+
+        let proc = guard.as_mut()?;
+        if writeln!(proc.stdin, "{req_line}").is_err() || proc.stdin.flush().is_err() {
+            if let Some(dead) = guard.take() {
+                dead.kill_and_reap();
+            }
+            return None;
+        }
+
+        match proc.rx.recv_timeout(self.timeout) {
+            Ok(Some(line)) => match serde_json::from_str::<RawOcrLine>(line.trim()) {
+                Ok(parsed) => {
+                    let cleaned = clean_ocr_text(&parsed.text);
+                    if cleaned.is_empty() {
+                        None
+                    } else {
+                        Some(cleaned)
+                    }
+                }
+                Err(_) => {
+                    // Desync / stray stdout noise: kill and reset daemon so subsequent
+                    // images can never receive off-by-one OCR output!
+                    if let Some(dead) = guard.take() {
+                        dead.kill_and_reap();
+                    }
+                    None
+                }
+            },
+            _ => {
+                // Timeout or broken pipe: kill and reset so next item starts fresh.
+                if let Some(dead) = guard.take() {
+                    dead.kill_and_reap();
+                }
+                None
             }
         }
     }
@@ -337,112 +438,39 @@ impl VisionOcrSession {
 
         #[cfg(target_os = "macos")]
         {
-            if !path.is_file() {
-                return None;
-            }
-            let path_str = path.to_str()?;
-            let req_line = serde_json::json!({ "path": path_str }).to_string();
-
-            let mut guard = self.inner.lock();
-            if guard.is_none() {
-                let helper_bin =
-                    ensure_swift_helper("velo-vision-ocr-daemon-v2", OCR_DAEMON_SWIFT_SOURCE)?;
-                let mut child = Command::new(helper_bin)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .ok()?;
-                let Some(stdin) = child.stdin.take() else {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                };
-                let Some(stdout) = child.stdout.take() else {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                };
-                let (tx, rx) = mpsc::channel();
-                let spawned_reader = std::thread::Builder::new()
-                    .name("velo-ocr-stdout".to_string())
-                    .spawn(move || {
-                        let mut reader = BufReader::new(stdout);
-                        loop {
-                            let mut line = String::new();
-                            match reader.read_line(&mut line) {
-                                Ok(0) | Err(_) => {
-                                    let _ = tx.send(None);
-                                    break;
-                                }
-                                Ok(_) => {
-                                    if tx.send(Some(line)).is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    });
-                if spawned_reader.is_err() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                *guard = Some(OcrDaemonProc { child, stdin, rx });
-            }
-
-            let proc = guard.as_mut()?;
-            if writeln!(proc.stdin, "{req_line}").is_err() || proc.stdin.flush().is_err() {
-                if let Some(dead) = guard.take() {
-                    dead.kill_and_reap();
-                }
-                return None;
-            }
-
-            match proc.rx.recv_timeout(self.timeout) {
-                Ok(Some(line)) => match serde_json::from_str::<RawOcrLine>(line.trim()) {
-                    Ok(parsed) => {
-                        let cleaned = clean_ocr_text(&parsed.text);
-                        if cleaned.is_empty() {
-                            None
-                        } else {
-                            Some(cleaned)
-                        }
-                    }
-                    Err(_) => {
-                        // Desync / stray stdout noise: kill and reset daemon so subsequent
-                        // images can never receive off-by-one OCR output!
-                        if let Some(dead) = guard.take() {
-                            dead.kill_and_reap();
-                        }
-                        None
-                    }
-                },
-                _ => {
-                    // Timeout or broken pipe: kill and reset so next item starts fresh.
-                    if let Some(dead) = guard.take() {
-                        dead.kill_and_reap();
-                    }
-                    None
-                }
-            }
+            let mut inner = self.inner.lock();
+            self.ocr_path_locked(&mut inner.proc, path)
         }
     }
 
     /// Runs macOS Vision OCR on in-memory JPEG/PNG bytes (e.g. rendered scanned PDF pages).
+    /// Reuses a single scoped temp directory owned by this session to avoid per-page churn.
     pub fn ocr_image_bytes(&self, bytes: &[u8], ext: &str) -> Option<String> {
-        if bytes.is_empty() {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (bytes, ext);
             return None;
         }
-        let tmp_dir = create_scoped_temp_dir("velo-ocr-page").ok()?;
-        let safe_ext = if ext.chars().all(|c| c.is_ascii_alphanumeric()) && !ext.is_empty() {
-            ext
-        } else {
-            "jpg"
-        };
-        let tmp_path = tmp_dir.path.join(format!("page.{safe_ext}"));
-        fs::write(&tmp_path, bytes).ok()?;
-        self.ocr_path(&tmp_path)
+
+        #[cfg(target_os = "macos")]
+        {
+            if bytes.is_empty() {
+                return None;
+            }
+            let safe_ext = if ext.chars().all(|c| c.is_ascii_alphanumeric()) && !ext.is_empty() {
+                ext
+            } else {
+                "jpg"
+            };
+            let mut inner = self.inner.lock();
+            let needs_dir = inner.temp_dir.as_ref().is_none_or(|d| !d.path.is_dir());
+            if needs_dir {
+                inner.temp_dir = Some(create_scoped_temp_dir("velo-ocr-page").ok()?);
+            }
+            let tmp_path = inner.temp_dir.as_ref()?.path.join(format!("page.{safe_ext}"));
+            fs::write(&tmp_path, bytes).ok()?;
+            self.ocr_path_locked(&mut inner.proc, &tmp_path)
+        }
     }
 }
 
