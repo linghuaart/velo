@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use image::{DynamicImage, GenericImageView};
@@ -62,17 +63,20 @@ pub fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-#[inline]
-fn srgb_to_linear(v: u8) -> f32 {
-    let c = v as f32 / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    let mut lut = [0.0f32; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let c = i as f32 / 255.0;
+        *slot = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
     }
-}
+    lut
+});
 
-#[inline]
+#[inline(always)]
 fn lab_f(t: f32) -> f32 {
     const EPSILON: f32 = 216.0 / 24389.0;
     const KAPPA: f32 = 24389.0 / 27.0;
@@ -83,11 +87,11 @@ fn lab_f(t: f32) -> f32 {
     }
 }
 
-/// Converts sRGB `(r, g, b)` to CIE Lab (D65 reference white).
-pub fn rgb_to_lab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
-    let rl = srgb_to_linear(r);
-    let gl = srgb_to_linear(g);
-    let bl = srgb_to_linear(b);
+#[inline(always)]
+fn rgb_to_lab_with_lut(r: u8, g: u8, b: u8, lut: &[f32; 256]) -> (f32, f32, f32) {
+    let rl = lut[r as usize];
+    let gl = lut[g as usize];
+    let bl = lut[b as usize];
 
     // sRGB -> XYZ (D65)
     let x = rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375;
@@ -103,6 +107,12 @@ pub fn rgb_to_lab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     let a = 500.0 * (fx - fy);
     let b_lab = 200.0 * (fy - fz);
     (l, a, b_lab)
+}
+
+/// Converts sRGB `(r, g, b)` to CIE Lab (D65 reference white).
+#[inline]
+pub fn rgb_to_lab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    rgb_to_lab_with_lut(r, g, b, &SRGB_TO_LINEAR_LUT)
 }
 
 /// Parses a hex color string and converts it to CIE Lab.
@@ -121,6 +131,47 @@ pub fn delta_e_lab(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
 }
 
 /// Checks whether any dominant color in `colors` lies within `max_delta_e` (CIE76 ΔE)
+/// of pre-parsed `target_lab`. Returns the minimum ΔE distance if matched, or `None` otherwise.
+#[inline]
+pub fn min_delta_e_lab(
+    colors: &[DominantColor],
+    target_lab: (f32, f32, f32),
+    max_delta_e: f32,
+) -> Option<f32> {
+    let threshold = max_delta_e.max(0.0);
+    let thresh_sq = threshold * threshold;
+    let mut best_sq = f32::INFINITY;
+    for c in colors {
+        let dl = c.l - target_lab.0;
+        let da = c.a - target_lab.1;
+        let db = c.b - target_lab.2;
+        let d2 = dl * dl + da * da + db * db;
+        if d2 <= thresh_sq && d2 < best_sq {
+            best_sq = d2;
+        }
+    }
+    best_sq.is_finite().then(|| best_sq.sqrt())
+}
+
+/// Checks whether any dominant color in `colors` lies within `threshold` (CIE76 ΔE)
+/// of pre-parsed `target_lab`.
+#[inline]
+pub fn matches_color_lab(
+    colors: &[DominantColor],
+    target_lab: (f32, f32, f32),
+    threshold: f32,
+) -> bool {
+    let thresh = threshold.max(0.0);
+    let thresh_sq = thresh * thresh;
+    colors.iter().any(|c| {
+        let dl = c.l - target_lab.0;
+        let da = c.a - target_lab.1;
+        let db = c.b - target_lab.2;
+        dl * dl + da * da + db * db <= thresh_sq
+    })
+}
+
+/// Checks whether any dominant color in `colors` lies within `max_delta_e` (CIE76 ΔE)
 /// of `target_hex`. Returns the minimum ΔE distance if matched, or `None` otherwise.
 pub fn matches_color_filter(
     colors: &[DominantColor],
@@ -128,18 +179,7 @@ pub fn matches_color_filter(
     max_delta_e: f32,
 ) -> Option<f32> {
     let target = hex_to_lab(target_hex)?;
-    let threshold = max_delta_e.max(0.0);
-    let mut best: Option<f32> = None;
-    for c in colors {
-        let d = delta_e_lab((c.l, c.a, c.b), target);
-        if d <= threshold {
-            best = Some(match best {
-                Some(prev) => prev.min(d),
-                None => d,
-            });
-        }
-    }
-    best
+    min_delta_e_lab(colors, target, max_delta_e)
 }
 
 /// Extracts up to 5 foreground-weighted dominant colors from an image file path.
@@ -182,35 +222,75 @@ pub fn extract_dominant_colors_from_image(img: &DynamicImage) -> Vec<DominantCol
 
     let border_x = ((sw as f32) * 0.10).ceil() as u32;
     let border_y = ((sh as f32) * 0.10).ceil() as u32;
+    let lut = &*SRGB_TO_LINEAR_LUT;
 
-    for sy in 0..sh {
-        let oy = (((sy as f32 + 0.5) * step_y).floor() as u32).min(h - 1);
-        for sx in 0..sw {
-            let ox = (((sx as f32 + 0.5) * step_x).floor() as u32).min(w - 1);
-            let px = img.get_pixel(ox, oy);
-            if px[3] < 32 {
-                continue;
+    let mut ox_coords = [0u32; SAMPLE_MAX_SIDE as usize];
+    for (sx, slot) in ox_coords[..sw as usize].iter_mut().enumerate() {
+        *slot = (((sx as f32 + 0.5) * step_x).floor() as u32).min(w - 1);
+    }
+
+    let mut push_pixel = |r: u8, g: u8, b: u8, sx: u32, sy: u32, is_border_y: bool| {
+        let (l, a, b_lab) = rgb_to_lab_with_lut(r, g, b, lut);
+        let is_border = is_border_y || sx < border_x || sx + border_x >= sw;
+        let dx = sx as f32 - cx;
+        let dy = sy as f32 - cy;
+        let norm_dist = (dx * dx + dy * dy).sqrt() / max_dist;
+        // Stronger radial preference: center 1.65x -> corners 0.55x (clamped >= 0.45)
+        let spatial_weight = (1.65 - 1.10 * norm_dist).max(0.45);
+        samples.push(SamplePixel {
+            r,
+            g,
+            b,
+            l,
+            a,
+            b_lab,
+            is_border,
+            spatial_weight,
+        });
+    };
+
+    match img {
+        DynamicImage::ImageRgb8(buf) => {
+            let raw = buf.as_raw();
+            let row_stride = w as usize * 3;
+            for sy in 0..sh {
+                let oy = (((sy as f32 + 0.5) * step_y).floor() as u32).min(h - 1) as usize;
+                let row = &raw[oy * row_stride..(oy + 1) * row_stride];
+                let is_border_y = sy < border_y || sy + border_y >= sh;
+                for (sx_idx, &ox) in ox_coords[..sw as usize].iter().enumerate() {
+                    let off = ox as usize * 3;
+                    push_pixel(row[off], row[off + 1], row[off + 2], sx_idx as u32, sy, is_border_y);
+                }
             }
-            let (l, a, b_lab) = rgb_to_lab(px[0], px[1], px[2]);
-            let is_border =
-                sx < border_x || sx + border_x >= sw || sy < border_y || sy + border_y >= sh;
-
-            let dx = sx as f32 - cx;
-            let dy = sy as f32 - cy;
-            let norm_dist = (dx * dx + dy * dy).sqrt() / max_dist;
-            // Stronger radial preference: center 1.65x -> corners 0.55x (clamped >= 0.45)
-            let spatial_weight = (1.65 - 1.10 * norm_dist).max(0.45);
-
-            samples.push(SamplePixel {
-                r: px[0],
-                g: px[1],
-                b: px[2],
-                l,
-                a,
-                b_lab,
-                is_border,
-                spatial_weight,
-            });
+        }
+        DynamicImage::ImageRgba8(buf) => {
+            let raw = buf.as_raw();
+            let row_stride = w as usize * 4;
+            for sy in 0..sh {
+                let oy = (((sy as f32 + 0.5) * step_y).floor() as u32).min(h - 1) as usize;
+                let row = &raw[oy * row_stride..(oy + 1) * row_stride];
+                let is_border_y = sy < border_y || sy + border_y >= sh;
+                for (sx_idx, &ox) in ox_coords[..sw as usize].iter().enumerate() {
+                    let off = ox as usize * 4;
+                    if row[off + 3] < 32 {
+                        continue;
+                    }
+                    push_pixel(row[off], row[off + 1], row[off + 2], sx_idx as u32, sy, is_border_y);
+                }
+            }
+        }
+        _ => {
+            for sy in 0..sh {
+                let oy = (((sy as f32 + 0.5) * step_y).floor() as u32).min(h - 1);
+                let is_border_y = sy < border_y || sy + border_y >= sh;
+                for (sx_idx, &ox) in ox_coords[..sw as usize].iter().enumerate() {
+                    let px = img.get_pixel(ox, oy);
+                    if px[3] < 32 {
+                        continue;
+                    }
+                    push_pixel(px[0], px[1], px[2], sx_idx as u32, sy, is_border_y);
+                }
+            }
         }
     }
 
