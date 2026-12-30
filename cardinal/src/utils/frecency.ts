@@ -26,13 +26,36 @@ function isValidRecord(value: unknown): value is FrecencyRecord {
   );
 }
 
+const NEG_LN2_OVER_HALF_LIFE = -Math.LN2 / FRECENCY_HALF_LIFE_MS;
+const LOG_PLUS_ONE_LUT_SIZE = 129;
+const LOG_PLUS_ONE_LUT = new Float64Array(LOG_PLUS_ONE_LUT_SIZE);
+for (let i = 1; i < LOG_PLUS_ONE_LUT_SIZE; i += 1) {
+  LOG_PLUS_ONE_LUT[i] = Math.log(i + 1);
+}
+
+function hasNonWhitespace(str: string): boolean {
+  const len = str.length;
+  if (len === 0) return false;
+  const first = str.charCodeAt(0);
+  if (first > 32 && first < 128) return true;
+  const last = str.charCodeAt(len - 1);
+  if (last > 32 && last < 128) return true;
+  return str.trim().length > 0;
+}
+
 function computeSingleScore(record: FrecencyRecord, now: number): number {
-  if (record.count <= 0 || !Number.isFinite(record.lastOpenedAt)) {
+  const count = record.count;
+  const lastOpenedAt = record.lastOpenedAt;
+  if (count <= 0 || !Number.isFinite(lastOpenedAt)) {
     return 0;
   }
-  const ageMs = Math.max(0, now - record.lastOpenedAt);
-  const decay = Math.pow(0.5, ageMs / FRECENCY_HALF_LIFE_MS);
-  return decay * Math.log(record.count + 1);
+  const ageMs = now > lastOpenedAt ? now - lastOpenedAt : 0;
+  const decay = Math.exp(ageMs * NEG_LN2_OVER_HALF_LIFE);
+  const freq =
+    count < LOG_PLUS_ONE_LUT_SIZE && (count | 0) === count
+      ? LOG_PLUS_ONE_LUT[count]
+      : Math.log(count + 1);
+  return decay * freq;
 }
 
 function pruneRecords(records: FrecencyRecord[], now: number): FrecencyRecord[] {
@@ -179,15 +202,29 @@ export function computeFrecencyScoreMap(
   now: number = Date.now(),
 ): Record<string, number> {
   const timestamp = Number.isFinite(now) ? now : Date.now();
-  const scores: Record<string, number> = {};
+  const scores: Record<string, number> = Object.create(null);
 
-  for (const record of records) {
-    if (!record || typeof record.path !== 'string' || record.path.trim().length === 0) {
+  for (let i = 0, len = records.length; i < len; i += 1) {
+    const record = records[i];
+    if (!record) continue;
+    const path = record.path;
+    if (typeof path !== 'string' || !hasNonWhitespace(path)) {
       continue;
     }
-    const score = computeSingleScore(record, timestamp);
+    const count = record.count;
+    const lastOpenedAt = record.lastOpenedAt;
+    if (count <= 0 || !Number.isFinite(lastOpenedAt)) {
+      continue;
+    }
+    const ageMs = timestamp > lastOpenedAt ? timestamp - lastOpenedAt : 0;
+    const decay = Math.exp(ageMs * NEG_LN2_OVER_HALF_LIFE);
+    const freq =
+      count < LOG_PLUS_ONE_LUT_SIZE && (count | 0) === count
+        ? LOG_PLUS_ONE_LUT[count]
+        : Math.log(count + 1);
+    const score = decay * freq;
     if (score > 0) {
-      scores[record.path] = score;
+      scores[path] = score;
     }
   }
 
