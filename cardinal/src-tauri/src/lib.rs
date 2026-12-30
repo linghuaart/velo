@@ -36,8 +36,9 @@ use commands::{
 use preview::{get_file_preview, get_thumbnails_batch};
 use project_intel::resolve_git_projects;
 use velo_actions::{
-    copy_image_to_clipboard, get_app_bundle_path, get_available_editors, get_quick_scopes,
-    move_to_trash, open_full_disk_access_settings, open_in_editor, open_in_terminal, pick_folder,
+    copy_image_to_clipboard, get_app_bundle_path, get_available_editors, get_code_sign_info,
+    get_quick_scopes, move_to_trash, open_full_disk_access_settings, open_in_editor,
+    open_in_terminal, pick_folder,
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use lifecycle::{
@@ -55,7 +56,10 @@ use std::{
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tracing::{info, level_filters::LevelFilter, warn};
 use tracing_subscriber::EnvFilter;
-use window_controls::{activate_window, hide_window};
+use window_controls::{
+    FDA_GUIDE_WINDOW_LABEL, activate_window, close_fda_guide_window, hide_window,
+    open_fda_guide_window,
+};
 
 pub(crate) static DB_PATH: OnceCell<PathBuf> = OnceCell::new();
 pub(crate) static LOGIC_START: OnceCell<Sender<LogicStartConfig>> = OnceCell::new();
@@ -104,7 +108,11 @@ pub fn run() -> Result<()> {
         .plugin(tauri_plugin_drag::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_macos_permissions::init())
-        .plugin(tauri_plugin_window_state::Builder::new().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_denylist(&[FDA_GUIDE_WINDOW_LABEL])
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .on_window_event(move |window, event| {
@@ -181,9 +189,12 @@ pub fn run() -> Result<()> {
             open_in_editor,
             get_available_editors,
             get_app_bundle_path,
+            get_code_sign_info,
             get_quick_scopes,
             pick_folder,
             open_full_disk_access_settings,
+            open_fda_guide_window,
+            close_fda_guide_window,
             resolve_git_projects,
             ai_get_config,
             ai_set_config,

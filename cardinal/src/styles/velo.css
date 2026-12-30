@@ -2836,6 +2836,88 @@ button.velo-clean-toggle.is-active:active:not(:disabled) {
   animation: velo-prefs-pulse 1.2s ease-in-out infinite;
 }
 
+.velo-prefs-fda-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--velo-surface-control);
+  border: 1px solid var(--velo-hairline);
+}
+
+.velo-prefs-fda-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.velo-prefs-fda-card__header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.velo-prefs-fda-card__action {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.velo-prefs-fda-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.velo-prefs-fda-badge--granted {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #047857;
+}
+
+.velo-prefs-fda-badge--personal {
+  background: var(--velo-surface-well);
+  border-color: var(--velo-border);
+  color: var(--velo-text-secondary);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .velo-prefs-fda-badge--granted {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: rgba(52, 211, 153, 0.34);
+    color: #6ee7b7;
+  }
+
+  :root:not([data-theme]) .velo-prefs-fda-badge--personal {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: var(--velo-text-secondary);
+  }
+}
+
+:root[data-theme='dark'] .velo-prefs-fda-badge--granted {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.34);
+  color: #6ee7b7;
+}
+
+:root[data-theme='dark'] .velo-prefs-fda-badge--personal {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--velo-text-secondary);
+}
+
 .velo-prefs-group {
   border-radius: 10px;
   background: var(--velo-surface-control);
@@ -3784,7 +3866,6 @@ button.velo-clean-toggle.is-active:active:not(:disabled) {
 .velo-pitfall-callout {
   background: var(--velo-spark-soft);
   border: 1px solid var(--velo-spark-border);
-  border-left: 3px solid var(--velo-spark);
   color: var(--velo-text);
 }
 
@@ -3967,6 +4048,53 @@ button.velo-clean-toggle.is-active:active:not(:disabled) {
   background: var(--velo-surface-hover);
   border-color: var(--velo-border-strong);
   color: var(--velo-text);
+}
+
+.velo-home-scope-pill--needs-fda {
+  color: var(--velo-text-muted);
+  border-style: dashed;
+  border-color: var(--velo-border-strong);
+  background: var(--velo-surface-well);
+}
+
+.velo-home-scope-pill--needs-fda:hover {
+  color: var(--velo-text);
+  border-style: solid;
+  border-color: rgba(var(--velo-accent-rgb), 0.42);
+  background: var(--velo-surface-hover);
+}
+
+.velo-home-scope-pill__lock {
+  width: 12px;
+  height: 12px;
+  opacity: 0.72;
+  margin-left: 1px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .velo-home-scope-pill--needs-fda {
+    color: var(--velo-text-muted);
+    background: rgba(255, 255, 255, 0.045);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  :root:not([data-theme]) .velo-home-scope-pill--needs-fda:hover {
+    color: var(--velo-text);
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(var(--velo-accent-rgb), 0.5);
+  }
+}
+
+:root[data-theme='dark'] .velo-home-scope-pill--needs-fda {
+  color: var(--velo-text-muted);
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+:root[data-theme='dark'] .velo-home-scope-pill--needs-fda:hover {
+  color: var(--velo-text);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(var(--velo-accent-rgb), 0.5);
 }
 
 .velo-home__grid,

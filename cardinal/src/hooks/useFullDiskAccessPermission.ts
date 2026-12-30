@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   checkFullDiskAccessPermission,
   requestFullDiskAccessPermission as requestNativeFullDiskAccessPermission,
@@ -134,8 +135,43 @@ export function useFullDiskAccessPermission(): UseFullDiskAccessPermissionResult
     };
   }, [checkSilently, isChecking, skippedForPersonalMode, status]);
 
+  // Listen for FDA grant events broadcast by the floating guide window.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    try {
+      const maybePromise = listen('fda_permission_granted', () => {
+        if (!isMountedRef.current) return;
+        setStatus('granted');
+        setSkippedForPersonalMode(false);
+        persistSkippedForPersonalMode(false);
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        void maybePromise
+          .then((fn) => {
+            if (disposed) {
+              fn();
+            } else {
+              unlisten = fn;
+            }
+          })
+          .catch(() => {
+            // Ignore non-Tauri / test environment listener failures.
+          });
+      }
+    } catch {
+      // Ignore non-Tauri / test environment listener failures.
+    }
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   // Also re-check silently whenever the window regains focus (including in personal mode),
-  // so granting FDA in System Settings auto-dismisses the banner and upgrades indexing.
+  // so granting FDA in System Settings auto-dismisses the guide and upgrades indexing.
   useEffect(() => {
     if (typeof window === 'undefined' || isChecking || status !== 'denied') {
       return;
@@ -166,10 +202,20 @@ export function useFullDiskAccessPermission(): UseFullDiskAccessPermissionResult
   }, []);
 
   const reopenPermissionGuide = useCallback(() => {
-    void checkSilently().then((authorized) => {
-      if (!authorized && isMountedRef.current) {
-        setSkippedForPersonalMode(false);
-        persistSkippedForPersonalMode(false);
+    void checkSilently().then(async (authorized) => {
+      if (authorized || !isMountedRef.current) {
+        return;
+      }
+      try {
+        await invoke('open_fda_guide_window');
+        void Promise.resolve(invoke('open_full_disk_access_settings')).catch(() =>
+          Promise.resolve(requestNativeFullDiskAccessPermission()).catch(() => {}),
+        );
+      } catch {
+        if (isMountedRef.current) {
+          setSkippedForPersonalMode(false);
+          persistSkippedForPersonalMode(false);
+        }
       }
     });
   }, [checkSilently]);

@@ -1,0 +1,691 @@
+/* ==========================================================================
+   Velo — Dedicated Mini Floating FDA Guide Window (360 × 468)
+   Self-contained macOS Sequoia / Tahoe light + dark utility styling.
+   ========================================================================== */
+
+:root {
+  --fg-bg: rgba(246, 246, 248, 0.84);
+  --fg-bg-elevated: rgba(255, 255, 255, 0.92);
+  --fg-bg-subtle: rgba(15, 23, 42, 0.045);
+  --fg-bg-hover: rgba(15, 23, 42, 0.075);
+  --fg-bg-active: rgba(15, 23, 42, 0.11);
+
+  --fg-text: #1c1c1e;
+  --fg-text-secondary: #48484f;
+  --fg-text-muted: #6e6e73;
+
+  --fg-border: rgba(60, 60, 67, 0.13);
+  --fg-border-strong: rgba(60, 60, 67, 0.22);
+
+  --fg-accent: #007aff;
+  --fg-accent-hover: #0066d6;
+  --fg-accent-soft: rgba(0, 122, 255, 0.1);
+  --fg-accent-border: rgba(0, 122, 255, 0.28);
+
+  --fg-emerald: #178a4e;
+  --fg-emerald-soft: rgba(23, 138, 78, 0.11);
+  --fg-emerald-border: rgba(23, 138, 78, 0.28);
+
+  --fg-amber-text: #8a5300;
+  --fg-amber-soft: rgba(255, 159, 10, 0.1);
+  --fg-amber-border: rgba(217, 130, 0, 0.26);
+
+  --fg-wait-dot: #d97706;
+  --fg-wait-soft: rgba(217, 119, 6, 0.11);
+  --fg-wait-border: rgba(217, 119, 6, 0.24);
+  --fg-wait-text: #92400e;
+
+  --fg-danger-text: #b42318;
+  --fg-danger-soft: rgba(217, 45, 32, 0.09);
+  --fg-danger-border: rgba(217, 45, 32, 0.24);
+
+  --fg-shadow-tile: 0 2px 10px rgba(15, 23, 42, 0.06), 0 0.5px 1px rgba(15, 23, 42, 0.08);
+  --fg-shadow-btn: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --fg-shadow-primary: 0 2px 8px rgba(0, 122, 255, 0.26);
+
+  --fg-font:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --fg-mono: 'SF Mono', ui-monospace, 'Monaco', 'Consolas', monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --fg-bg: rgba(28, 29, 34, 0.84);
+    --fg-bg-elevated: rgba(255, 255, 255, 0.065);
+    --fg-bg-subtle: rgba(255, 255, 255, 0.06);
+    --fg-bg-hover: rgba(255, 255, 255, 0.11);
+    --fg-bg-active: rgba(255, 255, 255, 0.16);
+
+    --fg-text: #f5f5f7;
+    --fg-text-secondary: #d1d1d6;
+    --fg-text-muted: #98989f;
+
+    --fg-border: rgba(255, 255, 255, 0.12);
+    --fg-border-strong: rgba(255, 255, 255, 0.22);
+
+    --fg-accent: #0a84ff;
+    --fg-accent-hover: #2c96ff;
+    --fg-accent-soft: rgba(10, 132, 255, 0.18);
+    --fg-accent-border: rgba(10, 132, 255, 0.4);
+
+    --fg-emerald: #34d399;
+    --fg-emerald-soft: rgba(52, 211, 153, 0.15);
+    --fg-emerald-border: rgba(52, 211, 153, 0.34);
+
+    --fg-amber-text: #ffd089;
+    --fg-amber-soft: rgba(255, 179, 64, 0.11);
+    --fg-amber-border: rgba(255, 179, 64, 0.28);
+
+    --fg-wait-dot: #fbbf24;
+    --fg-wait-soft: rgba(251, 191, 36, 0.14);
+    --fg-wait-border: rgba(251, 191, 36, 0.28);
+    --fg-wait-text: #fde68a;
+
+    --fg-danger-text: #fca5a5;
+    --fg-danger-soft: rgba(255, 69, 58, 0.14);
+    --fg-danger-border: rgba(255, 69, 58, 0.32);
+
+    --fg-shadow-tile: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+    --fg-shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --fg-shadow-primary: 0 2px 10px rgba(10, 132, 255, 0.32);
+  }
+}
+
+:root[data-theme='dark'] {
+  --fg-bg: rgba(28, 29, 34, 0.84);
+  --fg-bg-elevated: rgba(255, 255, 255, 0.065);
+  --fg-bg-subtle: rgba(255, 255, 255, 0.06);
+  --fg-bg-hover: rgba(255, 255, 255, 0.11);
+  --fg-bg-active: rgba(255, 255, 255, 0.16);
+
+  --fg-text: #f5f5f7;
+  --fg-text-secondary: #d1d1d6;
+  --fg-text-muted: #98989f;
+
+  --fg-border: rgba(255, 255, 255, 0.12);
+  --fg-border-strong: rgba(255, 255, 255, 0.22);
+
+  --fg-accent: #0a84ff;
+  --fg-accent-hover: #2c96ff;
+  --fg-accent-soft: rgba(10, 132, 255, 0.18);
+  --fg-accent-border: rgba(10, 132, 255, 0.4);
+
+  --fg-emerald: #34d399;
+  --fg-emerald-soft: rgba(52, 211, 153, 0.15);
+  --fg-emerald-border: rgba(52, 211, 153, 0.34);
+
+  --fg-amber-text: #ffd089;
+  --fg-amber-soft: rgba(255, 179, 64, 0.11);
+  --fg-amber-border: rgba(255, 179, 64, 0.28);
+
+  --fg-wait-dot: #fbbf24;
+  --fg-wait-soft: rgba(251, 191, 36, 0.14);
+  --fg-wait-border: rgba(251, 191, 36, 0.28);
+  --fg-wait-text: #fde68a;
+
+  --fg-danger-text: #fca5a5;
+  --fg-danger-soft: rgba(255, 69, 58, 0.14);
+  --fg-danger-border: rgba(255, 69, 58, 0.32);
+
+  --fg-shadow-tile: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+  --fg-shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --fg-shadow-primary: 0 2px 10px rgba(10, 132, 255, 0.32);
+}
+
+html.fda-guide-mode,
+html.fda-guide-mode body,
+html.fda-guide-mode #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--fg-text);
+  font-family: var(--fg-font);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.fda-guide-window,
+.fda-guide-window * {
+  box-sizing: border-box;
+}
+
+.fda-guide-window {
+  width: 100%;
+  height: 100vh;
+  max-height: 100vh;
+  padding: 0 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+  background: var(--fg-bg);
+  color: var(--fg-text);
+  font-family: var(--fg-font);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native overlay titlebar row (leaves top-left clear for macOS traffic lights) */
+.fda-guide-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding-top: 4px;
+  padding-left: 64px;
+  flex-shrink: 0;
+  cursor: default;
+}
+
+.fda-guide-titlebar-spacer {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+/* Brand & title header (full width below traffic lights) */
+.fda-guide-header {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.fda-guide-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fda-guide-emblem {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.fda-guide-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--fg-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fda-guide-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fda-guide-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  border: 1px solid var(--fg-wait-border);
+  background: var(--fg-wait-soft);
+  color: var(--fg-wait-text);
+}
+
+.fda-guide-pill--granted {
+  border-color: var(--fg-emerald-border);
+  background: var(--fg-emerald-soft);
+  color: var(--fg-emerald);
+}
+
+.fda-guide-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-wait-dot);
+  flex-shrink: 0;
+  animation: fda-guide-pulse 1.8s ease-in-out infinite;
+}
+
+.fda-guide-close-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.fda-guide-close-btn:hover {
+  background: var(--fg-bg-hover);
+  color: var(--fg-text);
+}
+
+.fda-guide-close-btn:active {
+  background: var(--fg-bg-active);
+}
+
+.fda-guide-close-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+/* 1-line benefit copy */
+.fda-guide-benefit {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--fg-text-secondary);
+  flex-shrink: 0;
+}
+
+/* Hero Draggable Velo.app Tile */
+.fda-guide-drag-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 15px 14px 13px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--fg-accent-border);
+  background: var(--fg-bg-elevated);
+  box-shadow: var(--fg-shadow-tile);
+  cursor: grab;
+  flex-shrink: 0;
+  transition:
+    transform 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.fda-guide-drag-card:hover {
+  border-color: var(--fg-accent);
+  background: var(--fg-accent-soft);
+  transform: translateY(-1px);
+}
+
+.fda-guide-drag-card:active {
+  cursor: grabbing;
+  transform: translateY(0) scale(0.99);
+}
+
+.fda-guide-drag-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  max-width: 100%;
+}
+
+.fda-guide-drag-card .fda-guide-emblem {
+  width: 40px;
+  height: 40px;
+}
+
+.fda-guide-drag-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+
+.fda-guide-app-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  color: var(--fg-text);
+}
+
+.fda-guide-app-path {
+  font-family: var(--fg-mono);
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--fg-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+
+.fda-guide-drag-grip {
+  width: 14px;
+  height: 14px;
+  fill: var(--fg-text-muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+.fda-guide-drag-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--fg-accent);
+}
+
+/* Zero-deadlock fallback button row */
+.fda-guide-fallback-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fda-guide-fallback-row {
+  display: grid;
+  grid-template-columns: 1.32fr 0.84fr 1.04fr;
+  gap: 6px;
+}
+
+.fda-guide-chip-btn {
+  height: 29px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--fg-border);
+  background: var(--fg-bg-elevated);
+  color: var(--fg-text-secondary);
+  font-family: var(--fg-font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  box-shadow: var(--fg-shadow-btn);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.fda-guide-chip-btn:hover {
+  background: var(--fg-bg-hover);
+  border-color: var(--fg-border-strong);
+  color: var(--fg-text);
+}
+
+.fda-guide-chip-btn:active {
+  background: var(--fg-bg-active);
+}
+
+.fda-guide-chip-btn--active {
+  border-color: var(--fg-emerald-border);
+  background: var(--fg-emerald-soft);
+  color: var(--fg-emerald);
+}
+
+.fda-guide-chip-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+/* Reserved height slot prevents layout shift when copy confirmation appears */
+.fda-guide-feedback-slot {
+  min-height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fda-guide-feedback {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--fg-emerald);
+  text-align: center;
+}
+
+.fda-guide-feedback--error {
+  color: var(--fg-danger-text);
+}
+
+/* Conditional Ad-hoc Upgrade Tip (full subtle 1px border, NO left bar) */
+.fda-guide-tip-card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--fg-amber-border);
+  background: var(--fg-amber-soft);
+  color: var(--fg-amber-text);
+  font-size: 11.2px;
+  line-height: 1.44;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.fda-guide-tip-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fda-guide-tip-card p {
+  margin: 0;
+}
+
+/* Granted Success Card */
+.fda-guide-granted-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--fg-emerald-border);
+  background: var(--fg-emerald-soft);
+  color: var(--fg-emerald);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.42;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.fda-guide-granted-card svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fda-guide-spacer {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Live Status / Error Strip */
+.fda-guide-status-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 22px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg-text-muted);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.fda-guide-status-line--error {
+  border: 1px solid var(--fg-danger-border);
+  background: var(--fg-danger-soft);
+  color: var(--fg-danger-text);
+}
+
+.fda-guide-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-accent);
+  flex-shrink: 0;
+  animation: fda-guide-pulse 2s ease-in-out infinite;
+}
+
+/* Footer CTA */
+.fda-guide-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fda-guide-primary-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--fg-accent);
+  color: #ffffff;
+  font-family: var(--fg-font);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  box-shadow: var(--fg-shadow-primary);
+  transition:
+    background-color 140ms ease,
+    transform 120ms ease,
+    opacity 140ms ease;
+}
+
+.fda-guide-primary-btn:hover:not(:disabled) {
+  background: var(--fg-accent-hover);
+}
+
+.fda-guide-primary-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.fda-guide-primary-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.fda-guide-primary-btn--granted {
+  background: var(--fg-emerald);
+  box-shadow: 0 2px 8px rgba(23, 138, 78, 0.25);
+}
+
+.fda-guide-primary-btn--granted:hover:not(:disabled) {
+  background: #147743;
+}
+
+.fda-guide-secondary-btn {
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-text-muted);
+  font-family: var(--fg-font);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.fda-guide-secondary-btn:hover {
+  color: var(--fg-text);
+  background: var(--fg-bg-subtle);
+}
+
+.fda-guide-auto-close-hint {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--fg-text-muted);
+}
+
+.fda-guide-close-btn:focus-visible,
+.fda-guide-chip-btn:focus-visible,
+.fda-guide-primary-btn:focus-visible,
+.fda-guide-secondary-btn:focus-visible {
+  outline: 2px solid var(--fg-accent);
+  outline-offset: 2px;
+}
+
+@keyframes fda-guide-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.38;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fda-guide-pill-dot,
+  .fda-guide-live-dot {
+    animation: none;
+  }
+
+  .fda-guide-drag-card,
+  .fda-guide-chip-btn,
+  .fda-guide-primary-btn,
+  .fda-guide-secondary-btn,
+  .fda-guide-close-btn {
+    transition: none;
+  }
+}

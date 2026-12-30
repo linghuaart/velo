@@ -949,8 +949,13 @@ function App() {
     return 'results';
   })();
 
-  const showFullDiskAccessOverlay = fullDiskAccessStatus === 'denied' && !skippedForPersonalMode;
-  const showPersonalModeBanner = fullDiskAccessStatus === 'denied' && skippedForPersonalMode;
+  const handleProtectedScopeNeedFda = useCallback(() => {
+    reopenPermissionGuide();
+    showToast('该聊天文件目录受 macOS 隐私保护，已为你打开置顶授权小窗与系统设置');
+  }, [reopenPermissionGuide, showToast]);
+
+  const showFullDiskAccessOverlay =
+    fullDiskAccessStatus === 'denied' && !skippedForPersonalMode && !isAiWorkbenchActive;
   const showQuickHome =
     activeTab === 'files' &&
     searchPrefs.quickHomeEnabled &&
@@ -1847,25 +1852,6 @@ function App() {
               </span>
             </div>
           ) : null}
-          {showPersonalModeBanner ? (
-            <div className="velo-fda-banner" role="status">
-              <span className="velo-fda-banner__text">
-                <span className="velo-fda-banner__dot" aria-hidden="true" />
-                <span>
-                  当前处于个人目录模式（桌面 / 文稿 / 下载等），授权后可解锁全盘与微信文件检索
-                </span>
-              </span>
-              {reopenPermissionGuide ? (
-                <button
-                  type="button"
-                  className="velo-fda-banner__action"
-                  onClick={reopenPermissionGuide}
-                >
-                  去开启全盘权限
-                </button>
-              ) : null}
-            </div>
-          ) : null}
         </div>
 
         <div className="velo-workbench-body">
@@ -1941,6 +1927,8 @@ function App() {
                       }
                       onBrowseAllFiles={handleBrowseAllFiles}
                       onTogglePin={handleTogglePin}
+                      fullDiskAccessStatus={fullDiskAccessStatus}
+                      onOpenFullDiskAccessGuide={handleProtectedScopeNeedFda}
                     />
                   ) : (
                     <FilesTabContent
@@ -2181,6 +2169,8 @@ function App() {
         updaterError={updater.error}
         onCheckForUpdates={() => updater.checkForUpdates({ silent: false })}
         onInstallUpdate={updater.installAndRelaunch}
+        fullDiskAccessStatus={fullDiskAccessStatus}
+        onOpenFullDiskAccessGuide={reopenPermissionGuide}
       />
       {toastMessage ? (
         <div className="velo-toast" role="status" aria-live="polite">

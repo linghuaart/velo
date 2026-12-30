@@ -241,4 +241,44 @@ describe('PreferencesOverlay', () => {
 
     expect(screen.getByText(/启用 AI 多模态语义扩展/)).toBeInTheDocument();
   });
+
+  it('renders Full Disk Access card in denied mode and triggers guide callback', () => {
+    const onOpenFullDiskAccessGuide = vi.fn();
+    render(
+      <PreferencesOverlay
+        {...baseProps}
+        fullDiskAccessStatus="denied"
+        onOpenFullDiskAccessGuide={onOpenFullDiskAccessGuide}
+      />,
+    );
+
+    expect(screen.getByText('完全磁盘访问权限')).toBeInTheDocument();
+    expect(screen.getByText('个人目录模式')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '当前仅检索个人目录；AI 语义搜无需此权限。授权后可解锁全盘与微信 / 企微 / 飞书文件。',
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '去开启全盘权限' }));
+    expect(onOpenFullDiskAccessGuide).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Full Disk Access card in granted mode without action button', () => {
+    const onOpenFullDiskAccessGuide = vi.fn();
+    render(
+      <PreferencesOverlay
+        {...baseProps}
+        fullDiskAccessStatus="granted"
+        onOpenFullDiskAccessGuide={onOpenFullDiskAccessGuide}
+      />,
+    );
+
+    expect(screen.getByText('完全磁盘访问权限')).toBeInTheDocument();
+    expect(screen.getByText('已授权 · 全盘与聊天文件可用')).toBeInTheDocument();
+    expect(
+      screen.getByText('已解锁全盘文件及微信 / 企微 / 飞书文件极速检索。'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '去开启全盘权限' })).toBeNull();
+  });
 });

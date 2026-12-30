@@ -79,6 +79,8 @@ export type PreferencesOverlayProps = {
   onInstallUpdate?: () => Promise<void> | void;
   aiSectionProps?: AiSettingsSectionProps;
   initialSection?: PreferencesSectionId;
+  fullDiskAccessStatus?: 'granted' | 'denied';
+  onOpenFullDiskAccessGuide?: () => void;
 };
 
 export type PreferencesSectionId = 'general' | 'search' | 'indexing' | 'ai' | 'shortcuts' | 'about';
@@ -496,6 +498,8 @@ export function PreferencesOverlay({
   onInstallUpdate,
   aiSectionProps,
   initialSection,
+  fullDiskAccessStatus,
+  onOpenFullDiskAccessGuide,
 }: PreferencesOverlayProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const [thresholdInput, setThresholdInput] = useState<string>(() => sortThreshold.toString());
@@ -1055,6 +1059,43 @@ export function PreferencesOverlay({
                   </button>
                 ) : null}
               </div>
+
+              {fullDiskAccessStatus ? (
+                <div
+                  className={`velo-prefs-fda-card velo-prefs-fda-card--${
+                    fullDiskAccessStatus === 'granted' ? 'granted' : 'personal'
+                  }`}
+                >
+                  <div className="velo-prefs-fda-card__body">
+                    <div className="velo-prefs-fda-card__header">
+                      <span className="velo-prefs-row__title">完全磁盘访问权限</span>
+                      <span
+                        className={`velo-prefs-fda-badge velo-prefs-fda-badge--${
+                          fullDiskAccessStatus === 'granted' ? 'granted' : 'personal'
+                        }`}
+                      >
+                        {fullDiskAccessStatus === 'granted'
+                          ? '已授权 · 全盘与聊天文件可用'
+                          : '个人目录模式'}
+                      </span>
+                    </div>
+                    <p className="velo-prefs-row__desc">
+                      {fullDiskAccessStatus === 'granted'
+                        ? '已解锁全盘文件及微信 / 企微 / 飞书文件极速检索。'
+                        : '当前仅检索个人目录；AI 语义搜无需此权限。授权后可解锁全盘与微信 / 企微 / 飞书文件。'}
+                    </p>
+                  </div>
+                  {fullDiskAccessStatus === 'denied' && onOpenFullDiskAccessGuide ? (
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--secondary velo-btn--xs velo-prefs-fda-card__action"
+                      onClick={onOpenFullDiskAccessGuide}
+                    >
+                      去开启全盘权限
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="velo-prefs-group">
                 <div className="velo-prefs-row">

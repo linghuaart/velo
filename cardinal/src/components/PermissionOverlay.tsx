@@ -1,6 +1,10 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
+import { relaunch } from '@tauri-apps/plugin-process';
 import { startNativeFileDrag } from '../utils/drag';
+
+const DEFAULT_VELO_BUNDLE_PATH = '/Applications/Velo.app';
+const COPY_FEEDBACK_DURATION_MS = 2200;
 
 let cachedDragGhostIcon: string | null = null;
 
@@ -65,6 +69,41 @@ function getVeloDragIconDataUrl(): string | undefined {
   }
 }
 
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback for WKWebView.
+    }
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-9999px';
+  textarea.style.left = '-9999px';
+  textarea.style.opacity = '0';
+
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
 export type PermissionOverlayProps = {
   title: string;
   description: string;
@@ -125,6 +164,21 @@ export function PermissionOverlay({
   onSkipToPersonalMode,
   onClose,
 }: PermissionOverlayProps): React.JSX.Element {
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [isRelaunching, setIsRelaunching] = useState(false);
+  const [relaunchError, setRelaunchError] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const resolvedBundlePath = appBundlePath || DEFAULT_VELO_BUNDLE_PATH;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!onClose || typeof window === 'undefined') return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -141,18 +195,46 @@ export function PermissionOverlay({
   const handleDragAppStart = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       event.preventDefault();
-      if (!appBundlePath) return;
       void startNativeFileDrag({
-        paths: [appBundlePath],
+        paths: [resolvedBundlePath],
         icon: getVeloDragIconDataUrl(),
         mode: 'copy',
       });
     },
-    [appBundlePath],
+    [resolvedBundlePath],
   );
 
-  const summaryText = description || '开启后即可亚毫秒级搜索全盘、微信文件与系统目录';
-  const liveMessage = statusMessage || '正在自动检测权限状态…';
+  const handleCopyPath = useCallback(async () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+
+    const copied = await copyTextWithFallback(resolvedBundlePath);
+    setCopyFeedback(
+      copied ? '已复制 · 点 + 后按 ⌘⇧G 粘贴' : `请手动复制：${resolvedBundlePath}`,
+    );
+
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyFeedback(null);
+      copyTimerRef.current = null;
+    }, COPY_FEEDBACK_DURATION_MS);
+  }, [resolvedBundlePath]);
+
+  const handleRelaunch = useCallback(async () => {
+    if (isRelaunching) return;
+    setRelaunchError(null);
+    setIsRelaunching(true);
+    try {
+      await relaunch();
+    } catch {
+      setIsRelaunching(false);
+      setRelaunchError('重启未触发，请按 ⌘Q 退出后重新打开 Velo');
+    }
+  }, [isRelaunching]);
+
+  const summaryText = description || '解锁全盘与微信 / 企微 / 飞书文件极速检索';
+  const liveMessage = relaunchError || copyFeedback || statusMessage || '正在自动检测权限状态…';
 
   return (
     <div className="permission-overlay">
@@ -186,32 +268,45 @@ export function PermissionOverlay({
           </div>
         </header>
 
-        {appBundlePath ? (
-          <section className="velo-onboarding-drag-zone" aria-label="拖拽授权区域">
-            <div
-              className="velo-drag-tile"
-              draggable={true}
-              onDragStart={handleDragAppStart}
-              title={appBundlePath}
-            >
-              <VeloEmblem />
-              <div className="velo-drag-tile__meta">
-                <span className="velo-drag-tile__name">Velo.app</span>
-                <span className="velo-drag-tile__hint">按住拖入系统设置列表</span>
-              </div>
-              <svg className="velo-drag-tile__grip" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="5.5" cy="4" r="1.1" />
-                <circle cx="10.5" cy="4" r="1.1" />
-                <circle cx="5.5" cy="8" r="1.1" />
-                <circle cx="10.5" cy="8" r="1.1" />
-                <circle cx="5.5" cy="12" r="1.1" />
-                <circle cx="10.5" cy="12" r="1.1" />
-              </svg>
+        <section className="velo-onboarding-drag-zone" aria-label="拖拽授权区域">
+          <div
+            className="velo-drag-tile"
+            draggable={true}
+            onDragStart={handleDragAppStart}
+            title={resolvedBundlePath}
+          >
+            <VeloEmblem />
+            <div className="velo-drag-tile__meta">
+              <span className="velo-drag-tile__name">Velo.app</span>
+              <span className="velo-drag-tile__hint">按住拖入「完全磁盘访问权限」列表</span>
             </div>
-            <p className="velo-onboarding-drag-caption">
-              直接将此 Velo 图标拖入右侧「完全磁盘访问权限」列表，免去翻找文件夹
-            </p>
-            {onRevealAppInFinder ? (
+            <svg className="velo-drag-tile__grip" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="5.5" cy="4" r="1.1" />
+              <circle cx="10.5" cy="4" r="1.1" />
+              <circle cx="5.5" cy="8" r="1.1" />
+              <circle cx="10.5" cy="8" r="1.1" />
+              <circle cx="5.5" cy="12" r="1.1" />
+              <circle cx="10.5" cy="12" r="1.1" />
+            </svg>
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <button
+              type="button"
+              className="velo-btn velo-btn--ghost velo-onboarding-reveal-btn"
+              onClick={() => void handleCopyPath()}
+              title={`复制 ${resolvedBundlePath}`}
+            >
+              <span>复制路径 (⌘⇧G)</span>
+            </button>
+            {onRevealAppInFinder && appBundlePath ? (
               <button
                 type="button"
                 className="velo-btn velo-btn--ghost velo-onboarding-reveal-btn"
@@ -223,46 +318,8 @@ export function PermissionOverlay({
                 <span>在访达中定位 Velo.app</span>
               </button>
             ) : null}
-          </section>
-        ) : null}
-
-        <ol className="velo-onboarding-steps">
-          <li className="velo-onboarding-step">
-            <span className="velo-onboarding-step__num" aria-hidden="true">
-              1
-            </span>
-            <span className="velo-onboarding-step__text">
-              点击下方按钮将直达「隐私与安全性 → 完全磁盘访问权限」；
-            </span>
-          </li>
-          <li className="velo-onboarding-step">
-            <span className="velo-onboarding-step__num" aria-hidden="true">
-              2
-            </span>
-            <span className="velo-onboarding-step__text">
-              {appBundlePath ? (
-                <>
-                  拖入上方 <strong>Velo.app</strong>（或点 <code>+</code> 选取）并开启开关；
-                </>
-              ) : (
-                <>
-                  点击列表左下角 <code>+</code> 选取 <strong>Velo.app</strong> 并开启开关；
-                </>
-              )}
-            </span>
-          </li>
-          <li className="velo-onboarding-step velo-onboarding-step--callout">
-            <span className="velo-onboarding-step__num" aria-hidden="true">
-              3
-            </span>
-            <span className="velo-onboarding-step__text">
-              <strong>
-                若系统弹出确认框，请点击左下角「绕过系统保护」并验证指纹，随后重启 Velo
-              </strong>
-              。
-            </span>
-          </li>
-        </ol>
+          </div>
+        </section>
 
         <div className="velo-onboarding-status" role="status" aria-live="polite">
           <span className="velo-pulse-dot" aria-hidden="true" />
@@ -273,6 +330,14 @@ export function PermissionOverlay({
           <button
             type="button"
             className="velo-btn velo-btn--primary velo-onboarding-primary-btn"
+            onClick={() => void handleRelaunch()}
+            disabled={isRelaunching}
+          >
+            {isRelaunching ? '正在重启 Velo…' : '我已开启，立即重启生效'}
+          </button>
+          <button
+            type="button"
+            className="velo-btn velo-btn--ghost velo-onboarding-primary-btn"
             onClick={onRequestPermission}
             disabled={disabled}
           >

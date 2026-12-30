@@ -97,6 +97,15 @@ pub struct EditorInfo {
     pub kind: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSignInfo {
+    pub is_adhoc: bool,
+    pub identity: Option<String>,
+    pub team_id: Option<String>,
+    pub bundle_path: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickScopeInfo {
@@ -464,6 +473,92 @@ pub async fn get_app_bundle_path() -> Option<String> {
     find_app_bundle_path(&exe_path)
         .filter(|path| path.is_dir())
         .map(|path| path.to_string_lossy().into_owned())
+}
+
+pub(crate) fn parse_codesign_output(output: &str) -> (bool, Option<String>, Option<String>) {
+    let mut has_adhoc_signature = false;
+    let mut identity: Option<String> = None;
+    let mut team_id: Option<String> = None;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("Signature=") {
+            if value.trim() == "adhoc" {
+                has_adhoc_signature = true;
+            }
+        } else if identity.is_none()
+            && let Some(value) = trimmed.strip_prefix("Authority=")
+        {
+            let val = value.trim();
+            if !val.is_empty() {
+                identity = Some(val.to_string());
+            }
+        } else if team_id.is_none()
+            && let Some(value) = trimmed.strip_prefix("TeamIdentifier=")
+        {
+            let val = value.trim();
+            if !val.is_empty() && val != "not set" {
+                team_id = Some(val.to_string());
+            }
+        }
+    }
+
+    let is_adhoc = has_adhoc_signature || identity.is_none();
+    (is_adhoc, identity, team_id)
+}
+
+#[tauri::command]
+pub async fn get_code_sign_info() -> CodeSignInfo {
+    tauri::async_runtime::spawn_blocking(|| {
+        let bundle_path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| find_app_bundle_path(&exe))
+            .filter(|path| path.is_dir());
+
+        let Some(bundle) = bundle_path else {
+            return CodeSignInfo {
+                is_adhoc: true,
+                identity: None,
+                team_id: None,
+                bundle_path: None,
+            };
+        };
+
+        let bundle_str = bundle.to_string_lossy().into_owned();
+        let Ok(output) = Command::new("codesign")
+            .arg("-dv")
+            .arg("--verbose=2")
+            .arg(&bundle)
+            .output()
+        else {
+            return CodeSignInfo {
+                is_adhoc: true,
+                identity: None,
+                team_id: None,
+                bundle_path: Some(bundle_str),
+            };
+        };
+
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (is_adhoc, identity, team_id) = parse_codesign_output(&combined);
+        CodeSignInfo {
+            is_adhoc,
+            identity,
+            team_id,
+            bundle_path: Some(bundle_str),
+        }
+    })
+    .await
+    .unwrap_or(CodeSignInfo {
+        is_adhoc: true,
+        identity: None,
+        team_id: None,
+        bundle_path: None,
+    })
 }
 
 fn push_scope_if_exists(
@@ -929,6 +1024,68 @@ mod tests {
         assert_eq!(
             find_app_bundle_path(Path::new("/Users/dev/Applications/MyApp.APP/Contents/MacOS/app")),
             Some(PathBuf::from("/Users/dev/Applications/MyApp.APP"))
+        );
+    }
+
+    #[test]
+    fn parses_codesign_output_for_adhoc_developer_id_and_self_signed() {
+        let adhoc = "\
+Executable=/Applications/Velo.app/Contents/MacOS/Velo
+Identifier=com.velo.search
+Format=app bundle with Mach-O thin (arm64)
+CodeDirectory v=20400 size=1234 flags=0x2(adhoc) hashes=32+2 location=embedded
+Signature=adhoc
+TeamIdentifier=not set
+";
+        assert_eq!(parse_codesign_output(adhoc), (true, None, None));
+
+        let dev_id = "\
+Executable=/Applications/Velo.app/Contents/MacOS/Velo
+Identifier=com.velo.search
+Signature size=9051
+Authority=Developer ID Application: Example Studio (ABCDE12345)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=ABCDE12345
+";
+        assert_eq!(
+            parse_codesign_output(dev_id),
+            (
+                false,
+                Some("Developer ID Application: Example Studio (ABCDE12345)".to_string()),
+                Some("ABCDE12345".to_string()),
+            )
+        );
+
+        let local_self_signed = "\
+Executable=/Applications/Velo.app/Contents/MacOS/Velo
+Authority=Velo Local Sign
+TeamIdentifier=not set
+";
+        assert_eq!(
+            parse_codesign_output(local_self_signed),
+            (false, Some("Velo Local Sign".to_string()), None)
+        );
+
+        let missing_authority = "\
+Executable=/Applications/Velo.app/Contents/MacOS/Velo
+TeamIdentifier=ABCDE12345
+";
+        assert_eq!(
+            parse_codesign_output(missing_authority),
+            (true, None, Some("ABCDE12345".to_string()))
+        );
+
+        assert_eq!(parse_codesign_output(""), (true, None, None));
+
+        let adhoc_with_authority = "\
+Signature=adhoc
+Authority=Should Still Flag Adhoc
+TeamIdentifier=not set
+";
+        assert_eq!(
+            parse_codesign_output(adhoc_with_authority),
+            (true, Some("Should Still Flag Adhoc".to_string()), None)
         );
     }
 

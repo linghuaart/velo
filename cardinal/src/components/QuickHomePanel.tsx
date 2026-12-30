@@ -16,7 +16,26 @@ export type QuickHomePanelProps = {
   onApplyPreset: (query: string, directoryQuery?: string) => void;
   onBrowseAllFiles: () => void;
   onTogglePin?: (path: string) => void;
+  fullDiskAccessStatus?: 'granted' | 'denied';
+  onOpenFullDiskAccessGuide?: (scopeLabel?: string) => void;
 };
+
+export function isFdaProtectedScope(scope: { kind: string; path: string }): boolean {
+  const kind = scope.kind.toLowerCase();
+  if (kind === 'wechat' || kind === 'wecom' || kind === 'feishu') {
+    return true;
+  }
+  return scope.path.includes('/Library/Containers/');
+}
+
+function renderLockIcon(): React.JSX.Element {
+  return (
+    <svg className="velo-home-scope-pill__lock" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </svg>
+  );
+}
 
 const EXTENSIONLESS_FILE_NAMES = new Set([
   'Makefile',
@@ -120,6 +139,8 @@ export function QuickHomePanel({
   onApplyPreset,
   onBrowseAllFiles,
   onTogglePin,
+  fullDiskAccessStatus,
+  onOpenFullDiskAccessGuide,
 }: QuickHomePanelProps): React.JSX.Element {
   const visiblePinned = pinnedItems;
   const pinnedPathSet = new Set(pinnedItems.map((item) => item.path));
@@ -133,18 +154,35 @@ export function QuickHomePanel({
     <section className="velo-home" aria-label="快捷工作台">
       {quickScopes.length > 0 ? (
         <div className="velo-home__scopes" role="group" aria-label="常用目录">
-          {quickScopes.map((scope) => (
-            <button
-              key={scope.id}
-              type="button"
-              className="velo-home-scope-pill"
-              onClick={() => onScopeDirectory(scope.path)}
-              title={`限定在 ${scope.path} 中搜索`}
-            >
-              {renderScopeIcon(scope.kind)}
-              <span>{scope.label}</span>
-            </button>
-          ))}
+          {quickScopes.map((scope) => {
+            const needsFda =
+              fullDiskAccessStatus === 'denied' && isFdaProtectedScope(scope);
+            return (
+              <button
+                key={scope.id}
+                type="button"
+                className={`velo-home-scope-pill${
+                  needsFda ? ' velo-home-scope-pill--needs-fda' : ''
+                }`}
+                onClick={() => {
+                  if (needsFda && onOpenFullDiskAccessGuide) {
+                    onOpenFullDiskAccessGuide(scope.label);
+                    return;
+                  }
+                  onScopeDirectory(scope.path);
+                }}
+                title={
+                  needsFda
+                    ? `${scope.label}目录受 macOS 隐私保护，点击开启完全磁盘访问权限后即可极速检索`
+                    : `限定在 ${scope.path} 中搜索`
+                }
+              >
+                {renderScopeIcon(scope.kind)}
+                <span>{scope.label}</span>
+                {needsFda ? renderLockIcon() : null}
+              </button>
+            );
+          })}
         </div>
       ) : null}
 
