@@ -1,3 +1,4 @@
+mod ai_bridge;
 mod background;
 mod commands;
 mod lifecycle;
@@ -9,6 +10,14 @@ mod sort;
 mod velo_actions;
 mod window_controls;
 
+use ai_bridge::{
+    AiModuleState, ai_batch_add_tag, ai_browse_assets, ai_cancel_download, ai_cancel_index,
+    ai_clear_index, ai_delete_models, ai_download_models, ai_find_similar, ai_get_config,
+    ai_get_library_insights, ai_get_similar_clusters, ai_get_status, ai_get_visual_map,
+    ai_import_models, ai_list_tags, ai_open_hit, ai_open_models_dir, ai_pause_index,
+    ai_pick_folders, ai_resume_index, ai_retry_failed, ai_search, ai_search_clipboard_image,
+    ai_set_annotation, ai_set_config, ai_start_index,
+};
 use anyhow::Result;
 use background::{
     BackgroundLoopChannels, IconPayload, build_search_cache, emit_status_bar_update,
@@ -27,8 +36,9 @@ use commands::{
 use preview::{get_file_preview, get_thumbnails_batch};
 use project_intel::resolve_git_projects;
 use velo_actions::{
-    copy_image_to_clipboard, get_app_bundle_path, get_available_editors, get_quick_scopes,
-    move_to_trash, open_full_disk_access_settings, open_in_editor, open_in_terminal, pick_folder,
+    copy_image_to_clipboard, get_app_bundle_path, get_available_editors, get_code_sign_info,
+    get_quick_scopes, move_to_trash, open_full_disk_access_settings, open_in_editor,
+    open_in_terminal, pick_folder,
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use lifecycle::{
@@ -46,7 +56,10 @@ use std::{
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tracing::{info, level_filters::LevelFilter, warn};
 use tracing_subscriber::EnvFilter;
-use window_controls::{activate_window, hide_window};
+use window_controls::{
+    FDA_GUIDE_WINDOW_LABEL, activate_window, close_fda_guide_window, hide_window,
+    open_fda_guide_window,
+};
 
 pub(crate) static DB_PATH: OnceCell<PathBuf> = OnceCell::new();
 pub(crate) static LOGIC_START: OnceCell<Sender<LogicStartConfig>> = OnceCell::new();
@@ -95,7 +108,11 @@ pub fn run() -> Result<()> {
         .plugin(tauri_plugin_drag::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_macos_permissions::init())
-        .plugin(tauri_plugin_window_state::Builder::new().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_denylist(&[FDA_GUIDE_WINDOW_LABEL])
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .on_window_event(move |window, event| {
@@ -129,6 +146,7 @@ pub fn run() -> Result<()> {
         });
 
     let app = builder
+        .manage(AiModuleState::new())
         .manage(SearchState::new(
             search_tx,
             node_info_tx,
@@ -171,10 +189,39 @@ pub fn run() -> Result<()> {
             open_in_editor,
             get_available_editors,
             get_app_bundle_path,
+            get_code_sign_info,
             get_quick_scopes,
             pick_folder,
             open_full_disk_access_settings,
+            open_fda_guide_window,
+            close_fda_guide_window,
             resolve_git_projects,
+            ai_get_config,
+            ai_set_config,
+            ai_get_status,
+            ai_download_models,
+            ai_cancel_download,
+            ai_delete_models,
+            ai_import_models,
+            ai_open_models_dir,
+            ai_pick_folders,
+            ai_start_index,
+            ai_pause_index,
+            ai_resume_index,
+            ai_cancel_index,
+            ai_clear_index,
+            ai_search,
+            ai_find_similar,
+            ai_search_clipboard_image,
+            ai_open_hit,
+            ai_browse_assets,
+            ai_get_library_insights,
+            ai_get_similar_clusters,
+            ai_get_visual_map,
+            ai_retry_failed,
+            ai_set_annotation,
+            ai_batch_add_tag,
+            ai_list_tags,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -222,6 +269,7 @@ pub fn run() -> Result<()> {
         app.run(move |app_handle, event| match event {
             RunEvent::Exit => {
                 APP_QUIT.store(true, Ordering::Relaxed);
+                app_handle.state::<AiModuleState>().shutdown_on_app_exit();
                 flush_cache_to_file_once(&finish_tx, db_path);
             }
             RunEvent::ExitRequested { api, code, .. } => {
@@ -234,6 +282,7 @@ pub fn run() -> Result<()> {
                     );
                 }
 
+                app_handle.state::<AiModuleState>().shutdown_on_app_exit();
                 flush_cache_to_file_once(&finish_tx, db_path);
 
                 if code.is_none() {

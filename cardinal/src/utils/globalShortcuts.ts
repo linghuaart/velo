@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
+import { getStorage } from './shared';
 
 export const QUICK_LAUNCH_SHORTCUT = 'Command+Shift+Space';
 export const QUICK_LAUNCH_SHORTCUT_STORAGE_KEY = 'velo.quickLaunchShortcut';
@@ -12,19 +13,8 @@ export type UpdateQuickLaunchShortcutResult = {
 
 let activeQuickLaunchShortcut: string | null = null;
 
-const readStorage = (): Storage | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-};
-
 const persistQuickLaunchShortcut = (shortcut: string): void => {
-  const storage = readStorage();
+  const storage = getStorage();
   if (!storage) {
     return;
   }
@@ -36,7 +26,7 @@ const persistQuickLaunchShortcut = (shortcut: string): void => {
 };
 
 export function getStoredQuickLaunchShortcut(): string {
-  const storage = readStorage();
+  const storage = getStorage();
   if (!storage) {
     return QUICK_LAUNCH_SHORTCUT;
   }
@@ -161,6 +151,12 @@ const MODIFIER_KEYS = new Set([
   'OSLeft',
   'OSRight',
 ]);
+
+const NON_PRINTING_MODIFIERS = new Set(['CapsLock', 'Fn', 'Dead', 'Process']);
+
+export function isModifierOnlyKey(key: string): boolean {
+  return MODIFIER_KEYS.has(key) || NON_PRINTING_MODIFIERS.has(key);
+}
 
 const resolveEventKey = (event: KeyboardEvent): string | null => {
   const code = event.code;

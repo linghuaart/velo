@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { IconCheck16, IconChevronDown12, IconClose16, IconFolder16, IconGrid16, IconSearch16, IconShield16, IconSidebar16, IconStarSmall16 } from './icons';
 import type {
   DatePreset,
   FilterCategory,
@@ -174,10 +175,7 @@ export function VeloFilterBar({
                   : '纯净降噪已关闭（显示全部系统与依赖文件），点击开启'
               }
             >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M8 2l5 2v4c0 3.2-2.2 5.3-5 6.2-2.8-.9-5-3-5-6.2V4l5-2z" />
-                {cleanModeEnabled ? <path d="M5.7 8.1l1.6 1.6 3.2-3.3" /> : null}
-              </svg>
+              <IconShield16 checked={cleanModeEnabled} />
               <span>降噪</span>
               {cleanModeEnabled && noiseHiddenCount > 0 ? (
                 <span className="velo-clean-toggle__badge velo-tabular">
@@ -192,10 +190,7 @@ export function VeloFilterBar({
             onClick={onOpenCommandPalette}
             title="命令面板 (⌘K)"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="M10.5 10.5L13.5 13.5" />
-            </svg>
+            <IconSearch16 />
             <kbd>⌘K</kbd>
           </button>
         </div>
@@ -255,9 +250,7 @@ export function VeloFilterBar({
               <path d="M2.5 11.5h11M2.5 8h7.5M2.5 4.5h4.5" />
             </svg>
             <span>{activeFilters.size === 'any' ? '大小' : sizeLabel}</span>
-            <svg className="velo-chevron" viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M2.5 4.5L6 8l3.5-3.5" />
-            </svg>
+            <IconChevronDown12 />
           </button>
           {openMenu === 'size' ? (
             <div className="velo-menu" role="menu">
@@ -275,9 +268,7 @@ export function VeloFilterBar({
                 >
                   <span>{opt.label}</span>
                   {activeFilters.size === opt.id ? (
-                    <svg className="velo-menu__check" viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M3.5 8.5l3 3 6-7" />
-                    </svg>
+                    <IconCheck16 />
                   ) : null}
                 </button>
               ))}
@@ -298,9 +289,7 @@ export function VeloFilterBar({
               <path d="M2.5 6.5h11M5.5 2v2.5M10.5 2v2.5" />
             </svg>
             <span>{activeFilters.date === 'any' ? '时间' : dateLabel}</span>
-            <svg className="velo-chevron" viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M2.5 4.5L6 8l3.5-3.5" />
-            </svg>
+            <IconChevronDown12 />
           </button>
           {openMenu === 'date' ? (
             <div className="velo-menu" role="menu">
@@ -318,9 +307,7 @@ export function VeloFilterBar({
                 >
                   <span>{opt.label}</span>
                   {activeFilters.date === opt.id ? (
-                    <svg className="velo-menu__check" viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M3.5 8.5l3 3 6-7" />
-                    </svg>
+                    <IconCheck16 />
                   ) : null}
                 </button>
               ))}
@@ -338,13 +325,9 @@ export function VeloFilterBar({
               title="目录直达"
               onClick={() => setOpenMenu((prev) => (prev === 'scope' ? null : 'scope'))}
             >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h4A1.5 1.5 0 0 1 13.5 6.5v5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5z" />
-              </svg>
+              <IconFolder16 />
               <span>{activeScope ? activeScope.label : '位置'}</span>
-              <svg className="velo-chevron" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M2.5 4.5L6 8l3.5-3.5" />
-              </svg>
+              <IconChevronDown12 />
             </button>
             {openMenu === 'scope' ? (
               <div className="velo-menu" role="menu" aria-label="目录直达">
@@ -378,9 +361,7 @@ export function VeloFilterBar({
                     >
                       <span>{scope.label}</span>
                       {isCurrent ? (
-                        <svg className="velo-menu__check" viewBox="0 0 16 16" aria-hidden="true">
-                          <path d="M3.5 8.5l3 3 6-7" />
-                        </svg>
+                        <IconCheck16 />
                       ) : null}
                     </button>
                   );
@@ -401,9 +382,7 @@ export function VeloFilterBar({
               setOpenMenu((prev) => (prev === 'presets' ? null : 'presets'));
             }}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 2.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L8 10.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5L8 2.5z" />
-            </svg>
+            <IconStarSmall16 />
             <span>智能预设</span>
           </button>
           {openMenu === 'presets' ? (
@@ -457,9 +436,7 @@ export function VeloFilterBar({
                           aria-label={`删除 ${saved.name}`}
                           title="删除"
                         >
-                          <svg viewBox="0 0 16 16" aria-hidden="true">
-                            <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-                          </svg>
+                          <IconClose16 />
                         </button>
                       </div>
                     ))}
@@ -497,9 +474,7 @@ export function VeloFilterBar({
             onClick={() => onApplyQuery(clearManagedFilters(query))}
             title="清除分类、大小和时间筛选"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-            </svg>
+            <IconClose16 />
             <span>重置</span>
           </button>
         ) : null}
@@ -529,12 +504,7 @@ export function VeloFilterBar({
             aria-label="网格视图"
             onClick={() => onViewModeChange('grid')}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-              <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-              <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-              <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
-            </svg>
+            <IconGrid16 />
           </button>
           <button
             type="button"
@@ -567,10 +537,7 @@ export function VeloFilterBar({
                 : '纯净降噪已关闭（显示全部系统与依赖文件），点击开启'
             }
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 2l5 2v4c0 3.2-2.2 5.3-5 6.2-2.8-.9-5-3-5-6.2V4l5-2z" />
-              {cleanModeEnabled ? <path d="M5.7 8.1l1.6 1.6 3.2-3.3" /> : null}
-            </svg>
+            <IconShield16 checked={cleanModeEnabled} />
             <span>降噪</span>
             {cleanModeEnabled && noiseHiddenCount > 0 ? (
               <span className="velo-clean-toggle__badge velo-tabular">
@@ -588,10 +555,7 @@ export function VeloFilterBar({
           aria-label="切换预览检查器"
           onClick={onToggleInspector}
         >
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="2" />
-            <path d="M10 2.5v11" />
-          </svg>
+          <IconSidebar16 />
         </button>
 
         <button
@@ -614,10 +578,7 @@ export function VeloFilterBar({
           aria-label="打开命令面板"
           onClick={onOpenCommandPalette}
         >
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.5 10.5L13.5 13.5" />
-          </svg>
+          <IconSearch16 />
           <kbd>⌘K</kbd>
         </button>
       </div>

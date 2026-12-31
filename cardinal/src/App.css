@@ -8,33 +8,10 @@
   font-size: 13px;
   line-height: 24px;
   font-weight: 400;
-
-  --color-text: #212529;
-  --color-bg: #ffffff;
-  --color-muted: #6c757d;
-  --color-header: #495057;
-  --color-border: #dee2e6;
-  --color-elevated-bg: #f8f9fa;
-  --color-elevated-border: #dee2e6;
-  --color-resizer: #dee2e6;
-  --color-accent: #0d6efd;
-  --color-accent-rgb: 13, 110, 253;
-  --row-even: #ffffff;
-  --row-odd: #f7f8fa;
-  --row-hover: rgb(220, 220, 220);
-  --row-selected-bg-active: rgb(0, 100, 225);
-  --row-selected-hover-bg-active: rgb(0, 100, 225);
-  --row-selected-text-active: #ffffff;
-  --row-selected-muted-text-active: rgba(255, 255, 255, 0.85);
-  --row-selected-bg-inactive: rgb(220, 220, 220);
-  --row-selected-hover-bg-inactive: rgb(220, 220, 220);
-  --row-selected-text-inactive: var(--color-text);
-  --row-selected-muted-text-inactive: var(--color-muted);
   --row-selected-bg: var(--row-selected-bg-active);
   --row-selected-hover-bg: var(--row-selected-hover-bg-active);
   --row-selected-text: var(--row-selected-text-active);
   --row-selected-muted-text: var(--row-selected-muted-text-active);
-  --search-toggle-hover-bg: rgba(0, 0, 0, 0.06);
   /* Remove custom scrollbar color overrides. */
 
   color: var(--color-text);
@@ -47,15 +24,44 @@
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
 
-  /* Layout tokens */
-  --row-height: 24px; /* Keep in sync with the virtual list rowHeight. */
-  --col-min-width: 30px; /* Minimum column width. */
-  --col-max-width: 10000px; /* Maximum column width. */
+  /* Layout tokens */ /* Keep in sync with the virtual list rowHeight. */ /* Minimum column width. */ /* Maximum column width. */
   --container-padding: 10px;
   --virtual-scrollbar-width: 14px; /* Virtual scrollbar width, consistent with JS SCROLLBAR_WIDTH. */
   --virtual-scrollbar-thumb-min: 24px; /* Shared JS/CSS scrollbar-thumb minimum height (overrideable). */
   /* Horizontal padding for header & data cells */
   --cell-hpad: 0.4rem;
+  --button-active-bg: #e9ecef;
+  --link-hover-color: inherit;
+  --scrollbar-thumb-bg: rgba(0, 0, 0, 0.35);
+  --scrollbar-thumb-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --scrollbar-thumb-hover-bg: rgba(0, 0, 0, 0.55);
+  --scrollbar-thumb-active-bg: rgba(0, 0, 0, 0.7);
+  --overlay-bg: rgba(15, 17, 26, 0.78);
+  --card-bg: var(--color-bg);
+  --card-fg: var(--color-text);
+  --card-shadow: 0 24px 64px rgba(15, 23, 42, 0.25);
+  --preferences-card-bg: var(--color-elevated-bg, var(--color-bg));
+  --preferences-card-shadow: 0 24px 64px rgba(15, 23, 42, 0.32);
+  --permission-h1-fg: var(--color-header);
+  --permission-status-fg: var(--color-muted);
+  --permission-status-error-fg: var(--color-error, #dc3545);
+  --status-divider-color: rgba(0, 0, 0, 0.06);
+  --status-tabs-bg: rgba(230, 232, 236, 0.9);
+  --status-tabs-border: none;
+  --status-slider-bg: rgba(255, 255, 255, 0.92);
+  --status-slider-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  --status-icon-bg: rgba(255, 255, 255, 0.9);
+  --status-icon-fg: rgba(33, 37, 41, 0.9);
+  --status-icon-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  --status-icon-hover-bg: rgba(248, 249, 252, 1);
+  --status-icon-hover-fg: rgba(33, 37, 41, 0.96);
+  --status-icon-hover-shadow: 0 2px 4px rgba(15, 23, 42, 0.18);
+  --status-tab-fg: rgba(73, 80, 87, 0.75);
+  --status-tab-hover-fg: rgba(33, 37, 41, 0.92);
+  --status-tab-focus-fg: rgba(33, 37, 41, 0.96);
+  --status-tab-active-fg: rgba(33, 37, 41, 0.98);
+  --status-tab-files-color: #1c7c54;
+  --status-tab-events-color: #c05621;
 }
 
 /* Grey out selected rows in the files panel when the window loses focus. */
@@ -118,20 +124,13 @@ main,
 }
 
 /* === Search Bar === */
-.search-container {
-  margin: var(--container-padding) var(--container-padding) 0;
-  padding: 0;
-  width: calc(100% - var(--container-padding) * 2);
-}
 
 .search-bar {
-  --search-segment-height: 2.55rem;
   --directory-scope-toggle-width: 1.15rem;
   --directory-scope-field-width: min(17.5rem, 56vw);
 
   display: flex;
   align-items: center;
-  gap: 0.3rem;
   width: 100%;
   box-sizing: border-box;
 }
@@ -141,8 +140,6 @@ main,
   align-items: center;
   height: var(--search-segment-height);
   min-height: var(--search-segment-height);
-  border-radius: 12px;
-  border: 1px solid rgba(var(--color-accent-rgb), 0.12);
   background-color: var(--color-elevated-bg);
   box-sizing: border-box;
 }
@@ -208,7 +205,6 @@ main,
 .directory-scope-field.is-open {
   flex-basis: var(--directory-scope-field-width);
   max-width: var(--directory-scope-field-width);
-  border-color: rgba(var(--color-accent-rgb), 0.12);
   background-color: var(--color-elevated-bg);
   opacity: 1;
   pointer-events: auto;
@@ -254,7 +250,6 @@ main,
   background: transparent;
   box-shadow: none;
   color: var(--color-muted);
-  font-size: 1rem;
   line-height: 1;
   cursor: pointer;
   user-select: none;
@@ -445,7 +440,7 @@ button:hover:not(:disabled) {
 
 button:active:not(:disabled) {
   border-color: var(--color-accent);
-  background-color: #e9ecef;
+  background-color: var(--button-active-bg);
 }
 
 /* === Results Area === */
@@ -497,12 +492,6 @@ button:active:not(:disabled) {
   overflow: auto !important;
   width: 100%;
   height: 100%;
-}
-
-.events-list-inner {
-  /* Ensure rows have the correct width so horizontal overflow can scroll */
-  width: var(--columns-events-total);
-  min-width: var(--columns-events-total);
 }
 
 /* Events grid layout - similar to files grid */
@@ -559,24 +548,12 @@ button:active:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
-.event-time-secondary {
-  font-size: 0.85em;
-  color: var(--color-muted);
-  line-height: 1.2;
-}
-
 .event-flags-text {
   font-weight: 600;
   line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.events-loading {
-  color: var(--color-muted);
-  font-style: italic;
-  font-size: 0.9em;
 }
 
 .event-event-header,
@@ -783,31 +760,14 @@ button:active:not(:disabled) {
   opacity: 0.3;
 }
 
-.sort-indicator--circle {
-  width: 10px;
-  height: 10px;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  opacity: 0.8;
-}
-
-.sort-indicator--circle::before,
-.sort-indicator--circle::after {
-  display: none;
-}
-
 /* === Virtual List === */
 .virtual-list {
-  height: 100%;
-  flex: 1;
-  overflow: hidden; /* Hide overflow on the outer wrapper. */
-  position: relative; /* Allow absolutely positioned children. */
+  /* Hide overflow on the outer wrapper. */ /* Allow absolutely positioned children. */
   width: 100%;
 }
 
 /* === Empty State === */
-.empty-state,
-.events-empty {
+.empty-state {
   position: absolute;
   inset: 0;
   display: flex;
@@ -821,38 +781,6 @@ button:active:not(:disabled) {
   animation: fadeIn 0.25s ease;
 }
 
-.empty-icon {
-  color: var(--color-border);
-  opacity: 0.8;
-  transform: translateY(-8px);
-}
-
-.empty-title {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--color-header);
-}
-
-.empty-desc {
-  font-size: 13px;
-  color: var(--color-muted);
-  max-width: 360px;
-}
-
-.empty-tips {
-  list-style: none;
-  margin: 4px 0 0 0;
-  padding: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-muted);
-  max-width: 360px;
-  opacity: 0.85;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 @keyframes fadeIn {
   from {
     opacity: 0;
@@ -864,24 +792,6 @@ button:active:not(:disabled) {
   }
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .empty-icon {
-    color: var(--color-resizer);
-  }
-
-  :root:not([data-theme]) .empty-title {
-    color: var(--color-text);
-  }
-}
-
-[data-theme='dark'] .empty-icon {
-  color: var(--color-resizer);
-}
-
-[data-theme='dark'] .empty-title {
-  color: var(--color-text);
-}
-
 /* Rows (rendered inside virtual list) */
 /* === Rows & Cells === */
 .row {
@@ -891,7 +801,6 @@ button:active:not(:disabled) {
   white-space: nowrap; /* Prevent text wrapping. */
   overflow: visible; /* Keep column content visible during horizontal scroll. */
   background-color: var(--row-even);
-  border-radius: 6px;
 }
 
 .row-odd {
@@ -992,33 +901,7 @@ button:active:not(:disabled) {
   opacity: 0.6;
 }
 
-.search-error {
-  background-color: #f8d7da;
-  color: #721c24;
-  padding: 0.75rem 1.25rem;
-  margin-bottom: 1rem;
-  border: 1px solid transparent;
-  border-radius: 0.25rem;
-}
-
 /* Search placeholder styles */
-.search-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  min-height: 200px;
-}
-
-.search-placeholder-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  color: var(--color-accent);
-  font-size: 16px;
-  font-weight: 500;
-}
 
 @keyframes spin {
   0% {
@@ -1032,31 +915,42 @@ button:active:not(:disabled) {
 /* === Dark Mode === */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
-    --color-text: #e9ecef;
-    --color-bg: rgb(32, 32, 32);
-    --color-muted: #adb5bd;
-    --color-header: #ced4da;
-    --color-border: #343a40;
-    --color-elevated-bg: #212529;
-    --color-elevated-border: #343a40;
-    --color-resizer: #495057;
-    --color-accent: #0d6efd;
-    --row-even: rgb(32, 32, 32);
-    --row-odd: rgb(43, 43, 42);
-    --row-hover: rgb(70, 70, 70);
-    --row-selected-bg-active: rgb(0, 88, 209);
-    --row-selected-hover-bg-active: rgb(0, 88, 209);
-    --row-selected-text-active: #ffffff;
-    --row-selected-muted-text-active: rgba(255, 255, 255, 0.85);
-    --row-selected-bg-inactive: rgb(70, 70, 70);
-    --row-selected-hover-bg-inactive: rgb(70, 70, 70);
-    --row-selected-text-inactive: var(--color-text);
-    --row-selected-muted-text-inactive: var(--color-muted);
     --row-selected-bg: var(--row-selected-bg-active);
     --row-selected-hover-bg: var(--row-selected-hover-bg-active);
     --row-selected-text: var(--row-selected-text-active);
     --row-selected-muted-text: var(--row-selected-muted-text-active);
-    --search-toggle-hover-bg: rgba(255, 255, 255, 0.14);
+    --button-active-bg: #343a40;
+    --link-hover-color: var(--color-accent);
+    --scrollbar-thumb-bg: rgba(255, 255, 255, 0.35);
+    --scrollbar-thumb-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.5);
+    --scrollbar-thumb-hover-bg: rgba(255, 255, 255, 0.55);
+    --scrollbar-thumb-active-bg: rgba(255, 255, 255, 0.75);
+    --overlay-bg: rgba(7, 9, 14, 0.72);
+    --card-bg: var(--color-elevated-bg);
+    --card-fg: var(--color-text);
+    --card-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+    --preferences-card-bg: var(--color-elevated-bg);
+    --preferences-card-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+    --permission-h1-fg: var(--color-text);
+    --permission-status-fg: rgba(226, 232, 240, 0.75);
+    --permission-status-error-fg: var(--color-error, #ff6b6b);
+    --status-divider-color: rgba(255, 255, 255, 0.08);
+    --status-tabs-bg: rgba(24, 29, 38, 0.7);
+    --status-tabs-border: 0px;
+    --status-slider-bg: rgba(60, 70, 85, 0.55);
+    --status-slider-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --status-icon-bg: rgba(38, 47, 61, 0.82);
+    --status-icon-fg: rgba(226, 232, 240, 0.86);
+    --status-icon-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    --status-icon-hover-bg: rgba(53, 63, 80, 0.92);
+    --status-icon-hover-fg: rgba(248, 250, 252, 0.96);
+    --status-icon-hover-shadow: 0 2px 5px rgba(0, 0, 0, 0.5);
+    --status-tab-fg: rgba(226, 232, 240, 0.72);
+    --status-tab-hover-fg: rgba(248, 250, 252, 0.95);
+    --status-tab-focus-fg: rgba(248, 250, 252, 0.95);
+    --status-tab-active-fg: rgba(248, 250, 252, 0.98);
+    --status-tab-files-color: #68d391;
+    --status-tab-events-color: #ff9770;
   }
 
   :root:not([data-theme])[data-window-focused='false'] {
@@ -1066,83 +960,48 @@ button:active:not(:disabled) {
     --row-selected-muted-text: var(--row-selected-muted-text-inactive);
   }
 
-  :root:not([data-theme]) a:hover {
-    color: var(--color-accent);
-  }
-
   /* Preserve dark active background */
-  :root:not([data-theme]) button:active:not(:disabled) {
-    background-color: #343a40;
-  }
 
   /* Virtual scrollbar styling for dark mode (Safari aesthetic). */
-  :root:not([data-theme]) .virtual-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.35);
-    box-shadow:
-      0 0 0 1px rgba(0, 0, 0, 0.4),
-      0 1px 2px rgba(0, 0, 0, 0.5);
-  }
-
-  :root:not([data-theme]) .virtual-scrollbar-track:hover .virtual-scrollbar-thumb,
-  :root:not([data-theme]) .virtual-scrollbar-track.is-dragging .virtual-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.55);
-  }
-
-  :root:not([data-theme]) .virtual-scrollbar-thumb:active {
-    background: rgba(255, 255, 255, 0.75);
-  }
-
-  :root:not([data-theme]) .permission-overlay,
-  :root:not([data-theme]) .preferences-overlay {
-    background: rgba(7, 9, 14, 0.72);
-  }
-
-  :root:not([data-theme]) .permission-card,
-  :root:not([data-theme]) .preferences-card {
-    background: var(--color-elevated-bg);
-    color: var(--color-text);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
-  }
-
-  :root:not([data-theme]) .permission-card h1 {
-    color: var(--color-text);
-  }
-
-  :root:not([data-theme]) .permission-status {
-    color: rgba(226, 232, 240, 0.75);
-  }
-
-  :root:not([data-theme]) .permission-status--error {
-    color: var(--color-error, #ff6b6b);
-  }
 }
 
 :root[data-theme='dark'] {
-  --color-text: #e9ecef;
-  --color-bg: rgb(32, 32, 32);
-  --color-muted: #adb5bd;
-  --color-header: #ced4da;
-  --color-border: #343a40;
-  --color-elevated-bg: #212529;
-  --color-elevated-border: #343a40;
-  --color-resizer: #495057;
-  --color-accent: #0d6efd;
-  --row-even: rgb(32, 32, 32);
-  --row-odd: rgb(43, 43, 42);
-  --row-hover: rgb(70, 70, 70);
-  --row-selected-bg-active: rgb(0, 88, 209);
-  --row-selected-hover-bg-active: rgb(0, 88, 209);
-  --row-selected-text-active: #ffffff;
-  --row-selected-muted-text-active: rgba(255, 255, 255, 0.85);
-  --row-selected-bg-inactive: rgb(70, 70, 70);
-  --row-selected-hover-bg-inactive: rgb(70, 70, 70);
-  --row-selected-text-inactive: var(--color-text);
-  --row-selected-muted-text-inactive: var(--color-muted);
   --row-selected-bg: var(--row-selected-bg-active);
   --row-selected-hover-bg: var(--row-selected-hover-bg-active);
   --row-selected-text: var(--row-selected-text-active);
   --row-selected-muted-text: var(--row-selected-muted-text-active);
-  --search-toggle-hover-bg: rgba(255, 255, 255, 0.14);
+  --button-active-bg: #343a40;
+  --link-hover-color: var(--color-accent);
+  --scrollbar-thumb-bg: rgba(255, 255, 255, 0.35);
+  --scrollbar-thumb-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.5);
+  --scrollbar-thumb-hover-bg: rgba(255, 255, 255, 0.55);
+  --scrollbar-thumb-active-bg: rgba(255, 255, 255, 0.75);
+  --overlay-bg: rgba(7, 9, 14, 0.72);
+  --card-bg: var(--color-elevated-bg);
+  --card-fg: var(--color-text);
+  --card-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+  --preferences-card-bg: var(--color-elevated-bg);
+  --preferences-card-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+  --permission-h1-fg: var(--color-text);
+  --permission-status-fg: rgba(226, 232, 240, 0.75);
+  --permission-status-error-fg: var(--color-error, #ff6b6b);
+  --status-divider-color: rgba(255, 255, 255, 0.08);
+  --status-tabs-bg: rgba(24, 29, 38, 0.7);
+  --status-tabs-border: 0px;
+  --status-slider-bg: rgba(60, 70, 85, 0.55);
+  --status-slider-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --status-icon-bg: rgba(38, 47, 61, 0.82);
+  --status-icon-fg: rgba(226, 232, 240, 0.86);
+  --status-icon-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --status-icon-hover-bg: rgba(53, 63, 80, 0.92);
+  --status-icon-hover-fg: rgba(248, 250, 252, 0.96);
+  --status-icon-hover-shadow: 0 2px 5px rgba(0, 0, 0, 0.5);
+  --status-tab-fg: rgba(226, 232, 240, 0.72);
+  --status-tab-hover-fg: rgba(248, 250, 252, 0.95);
+  --status-tab-focus-fg: rgba(248, 250, 252, 0.95);
+  --status-tab-active-fg: rgba(248, 250, 252, 0.98);
+  --status-tab-files-color: #68d391;
+  --status-tab-events-color: #ff9770;
 }
 
 :root[data-theme='dark'][data-window-focused='false'] {
@@ -1152,67 +1011,16 @@ button:active:not(:disabled) {
   --row-selected-muted-text: var(--row-selected-muted-text-inactive);
 }
 
-[data-theme='dark'] a:hover {
-  color: var(--color-accent);
-}
-
 /* Preserve dark active background */
-[data-theme='dark'] button:active:not(:disabled) {
-  background-color: #343a40;
-}
 
 /* Virtual scrollbar styling for dark mode (Safari aesthetic). */
-[data-theme='dark'] .virtual-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.35);
-  box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.4),
-    0 1px 2px rgba(0, 0, 0, 0.5);
-}
-
-[data-theme='dark'] .virtual-scrollbar-track:hover .virtual-scrollbar-thumb,
-[data-theme='dark'] .virtual-scrollbar-track.is-dragging .virtual-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.55);
-}
-
-[data-theme='dark'] .virtual-scrollbar-thumb:active {
-  background: rgba(255, 255, 255, 0.75);
-}
-
-[data-theme='dark'] .permission-overlay,
-[data-theme='dark'] .preferences-overlay {
-  background: rgba(7, 9, 14, 0.72);
-}
-
-[data-theme='dark'] .permission-card,
-[data-theme='dark'] .preferences-card {
-  background: var(--color-elevated-bg);
-  color: var(--color-text);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
-}
-
-[data-theme='dark'] .permission-card h1 {
-  color: var(--color-text);
-}
-
-[data-theme='dark'] .permission-status {
-  color: rgba(226, 232, 240, 0.75);
-}
-
-[data-theme='dark'] .permission-status--error {
-  color: var(--color-error, #ff6b6b);
-}
 
 /* === Merged: StatusBar.css === */
 .status-bar {
-  height: 30px;
-  background: var(--color-elevated-bg);
-  border-top: 1px solid var(--color-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  font-size: 12px;
-  color: var(--color-text);
   font-family: var(--font-sans);
 }
 
@@ -1231,7 +1039,7 @@ button:active:not(:disabled) {
 
 .status-left > .status-section:first-of-type {
   padding-right: 12px;
-  border-right: 1px solid rgba(0, 0, 0, 0.06);
+  border-right: 1px solid var(--status-divider-color);
 }
 
 .status-tabs {
@@ -1240,8 +1048,8 @@ button:active:not(:disabled) {
   gap: 3px;
   padding: 3px 3px;
   border-radius: 999px;
-  background: rgba(230, 232, 236, 0.9);
   position: relative;
+  border: var(--status-tabs-border);
 }
 
 .status-icon-button {
@@ -1249,9 +1057,6 @@ button:active:not(:disabled) {
   height: 22px;
   padding: 0;
   border-radius: 50%;
-  border: none;
-  background: rgba(255, 255, 255, 0.9);
-  color: rgba(33, 37, 41, 0.9);
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -1262,7 +1067,9 @@ button:active:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  background: var(--status-icon-bg);
+  color: var(--status-icon-fg);
+  box-shadow: var(--status-icon-shadow);
 }
 
 .status-icon-svg {
@@ -1274,9 +1081,9 @@ button:active:not(:disabled) {
 
 .status-icon-button:hover:not(:disabled),
 .status-icon-button:focus-visible:not(:disabled) {
-  background: rgba(248, 249, 252, 1);
-  color: rgba(33, 37, 41, 0.96);
-  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.18);
+  background: var(--status-icon-hover-bg);
+  color: var(--status-icon-hover-fg);
+  box-shadow: var(--status-icon-hover-shadow);
   outline: none;
 }
 
@@ -1292,8 +1099,7 @@ button:active:not(:disabled) {
   bottom: 3px;
   border: 0px;
   border-radius: 999px;
-  background-color: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  background-color: var(--status-slider-bg);
   transition: all 250ms cubic-bezier(0.4, 0, 0.2, 1);
   pointer-events: none;
   z-index: 0;
@@ -1308,7 +1114,7 @@ button:active:not(:disabled) {
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: rgba(73, 80, 87, 0.75);
+  color: var(--status-tab-fg);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -1321,29 +1127,23 @@ button:active:not(:disabled) {
 }
 
 .status-tab:hover {
-  color: rgba(33, 37, 41, 0.92);
+  color: var(--status-tab-hover-fg);
 }
 
 .status-tab:focus-visible {
   outline: 2px solid rgba(0, 0, 0, 0.18);
   outline-offset: 2px;
-  color: rgba(33, 37, 41, 0.96);
+  color: var(--status-tab-focus-fg);
 }
 
 .status-tab.is-active {
-  color: rgba(33, 37, 41, 0.98);
+  color: var(--status-tab-active-fg);
 }
 
 .status-tab__label,
 .status-tab__value {
   line-height: 1;
   white-space: nowrap;
-}
-
-.status-tab__icon {
-  font-size: 13px;
-  line-height: 1;
-  filter: saturate(0.85);
 }
 
 .status-tab__value {
@@ -1353,125 +1153,11 @@ button:active:not(:disabled) {
 }
 
 .status-tab[data-tone='files'] {
-  --status-tab-color: #1c7c54;
+  --status-tab-color: var(--status-tab-files-color);
 }
 
 .status-tab[data-tone='events'] {
-  --status-tab-color: #c05621;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .status-left > .status-section:first-of-type {
-    border-right-color: rgba(255, 255, 255, 0.08);
-  }
-
-  :root:not([data-theme]) .status-tabs {
-    background: rgba(24, 29, 38, 0.7);
-    border: 0px;
-  }
-
-  :root:not([data-theme]) .status-tabs-slider {
-    background-color: rgba(60, 70, 85, 0.55);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  }
-
-  :root:not([data-theme]) .status-icon-button {
-    background: rgba(38, 47, 61, 0.82);
-    color: rgba(226, 232, 240, 0.86);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-  }
-
-  :root:not([data-theme]) .status-icon-button:hover:not(:disabled),
-  :root:not([data-theme]) .status-icon-button:focus-visible:not(:disabled) {
-    background: rgba(53, 63, 80, 0.92);
-    color: rgba(248, 250, 252, 0.96);
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.5);
-  }
-
-  :root:not([data-theme]) .status-rescan-icon {
-    font-size: 12px;
-    line-height: 1;
-  }
-
-  :root:not([data-theme]) .status-tab {
-    color: rgba(226, 232, 240, 0.72);
-  }
-
-  :root:not([data-theme]) .status-tab:hover {
-    color: rgba(248, 250, 252, 0.95);
-  }
-
-  :root:not([data-theme]) .status-tab:focus-visible {
-    color: rgba(248, 250, 252, 0.95);
-  }
-
-  :root:not([data-theme]) .status-tab.is-active {
-    color: rgba(248, 250, 252, 0.98);
-  }
-
-  :root:not([data-theme]) .status-tab[data-tone='files'] {
-    --status-tab-color: #68d391;
-  }
-
-  :root:not([data-theme]) .status-tab[data-tone='events'] {
-    --status-tab-color: #ff9770;
-  }
-}
-
-[data-theme='dark'] .status-left > .status-section:first-of-type {
-  border-right-color: rgba(255, 255, 255, 0.08);
-}
-
-[data-theme='dark'] .status-tabs {
-  background: rgba(24, 29, 38, 0.7);
-  border: 0px;
-}
-
-[data-theme='dark'] .status-tabs-slider {
-  background-color: rgba(60, 70, 85, 0.55);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-}
-
-[data-theme='dark'] .status-icon-button {
-  background: rgba(38, 47, 61, 0.82);
-  color: rgba(226, 232, 240, 0.86);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-}
-
-[data-theme='dark'] .status-icon-button:hover:not(:disabled),
-[data-theme='dark'] .status-icon-button:focus-visible:not(:disabled) {
-  background: rgba(53, 63, 80, 0.92);
-  color: rgba(248, 250, 252, 0.96);
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.5);
-}
-
-[data-theme='dark'] .status-rescan-icon {
-  font-size: 12px;
-  line-height: 1;
-}
-
-[data-theme='dark'] .status-tab {
-  color: rgba(226, 232, 240, 0.72);
-}
-
-[data-theme='dark'] .status-tab:hover {
-  color: rgba(248, 250, 252, 0.95);
-}
-
-[data-theme='dark'] .status-tab:focus-visible {
-  color: rgba(248, 250, 252, 0.95);
-}
-
-[data-theme='dark'] .status-tab.is-active {
-  color: rgba(248, 250, 252, 0.98);
-}
-
-[data-theme='dark'] .status-tab[data-tone='files'] {
-  --status-tab-color: #68d391;
-}
-
-[data-theme='dark'] .status-tab[data-tone='events'] {
-  --status-tab-color: #ff9770;
+  --status-tab-color: var(--status-tab-events-color);
 }
 
 .status-right {
@@ -1626,18 +1312,18 @@ button:active:not(:disabled) {
   align-items: center;
   justify-content: center;
   padding: 32px;
-  background: rgba(15, 17, 26, 0.78);
+  background: var(--overlay-bg);
   backdrop-filter: blur(6px);
 }
 
 .permission-card {
   width: 100%;
   max-width: 520px;
-  background: var(--color-bg);
-  color: var(--color-text);
+  background: var(--card-bg);
+  color: var(--card-fg);
   border-radius: 18px;
   padding: 32px;
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.25);
+  box-shadow: var(--card-shadow);
   text-align: left;
   line-height: 1.5;
 }
@@ -1645,7 +1331,7 @@ button:active:not(:disabled) {
 .permission-card h1 {
   font-size: 1.5rem;
   margin-bottom: 16px;
-  color: var(--color-header);
+  color: var(--permission-h1-fg);
 }
 
 .permission-card p {
@@ -1665,11 +1351,11 @@ button:active:not(:disabled) {
 .permission-status {
   margin-bottom: 20px;
   font-size: 0.85rem;
-  color: var(--color-muted);
+  color: var(--permission-status-fg);
 }
 
 .permission-status--error {
-  color: var(--color-error, #dc3545);
+  color: var(--permission-status-error-fg);
 }
 
 .permission-actions {
@@ -1690,7 +1376,7 @@ button:active:not(:disabled) {
   display: grid;
   place-items: center;
   padding: 32px;
-  background: rgba(15, 17, 26, 0.78);
+  background: var(--overlay-bg);
   backdrop-filter: blur(6px);
 }
 
@@ -1698,57 +1384,13 @@ button:active:not(:disabled) {
   width: 100%;
   max-width: 480px;
   max-height: calc(100vh - 96px);
-  background: var(--color-elevated-bg, var(--color-bg));
-  color: var(--color-text);
+  background: var(--preferences-card-bg);
+  color: var(--card-fg);
   border-radius: 16px;
   padding: 24px;
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.32);
+  box-shadow: var(--preferences-card-shadow);
   display: flex;
   flex-direction: column;
-}
-
-.preferences-card__header {
-  padding-bottom: 12px;
-  margin-bottom: 20px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.preferences-card__title {
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--color-header);
-}
-
-.preferences-section {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  overflow-y: scroll;
-  overflow-x: hidden;
-  padding-right: 6px;
-  min-height: 0;
-  scrollbar-gutter: stable;
-  scrollbar-width: auto;
-}
-
-.preferences-section::-webkit-scrollbar {
-  width: 10px;
-}
-
-.preferences-section::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.preferences-section::-webkit-scrollbar-thumb {
-  background: rgba(120, 130, 150, 0.35);
-  border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-
-.preferences-section::-webkit-scrollbar-thumb:hover {
-  background: rgba(120, 130, 150, 0.55);
-  background-clip: content-box;
 }
 
 .preferences-card__footer {
@@ -1821,28 +1463,6 @@ button:active:not(:disabled) {
   outline-offset: 2px;
 }
 
-.preferences-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 16px;
-  padding: 5px 0;
-}
-
-.preferences-label {
-  font-weight: 500;
-  font-size: 0.95rem;
-  white-space: nowrap;
-}
-
-.preferences-row__details {
-  min-width: 0;
-}
-
-.preferences-control {
-  text-align: right;
-}
-
 .preferences-field {
   border: 1px solid var(--color-elevated-border, var(--color-border));
   border-radius: 8px;
@@ -1860,11 +1480,6 @@ button:active:not(:disabled) {
   width: 140px;
   text-align: center;
   font-size: 0.95rem;
-}
-
-.preferences-watch-root-input {
-  width: 240px;
-  text-align: left;
 }
 
 .preferences-textarea {
@@ -2020,12 +1635,10 @@ button:active:not(:disabled) {
   top: 0;
   width: 100%;
   min-height: 24px; /* Match row height so the thumb is easy to grab. */
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--scrollbar-thumb-bg);
   background-clip: padding-box;
   border-radius: 7px;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.35),
-    0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--scrollbar-thumb-shadow);
   opacity: 0.9;
   transition:
     background 0.15s ease,
@@ -2035,11 +1648,11 @@ button:active:not(:disabled) {
 
 .virtual-scrollbar-track:hover .virtual-scrollbar-thumb,
 .virtual-scrollbar-track.is-dragging .virtual-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--scrollbar-thumb-hover-bg);
 }
 
 .virtual-scrollbar-thumb:active {
-  background: rgba(0, 0, 0, 0.7);
+  background: var(--scrollbar-thumb-active-bg);
   transition: none;
 }
 
@@ -2050,4 +1663,7 @@ button:active:not(:disabled) {
   flex: 1;
   overflow-x: auto;
   overflow-y: hidden;
+}
+a:hover {
+  color: var(--link-hover-color);
 }

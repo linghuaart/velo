@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IconFile24, IconFolder24 } from './icons';
 import type { DragEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { SearchResultItem } from '../types/search';
@@ -58,16 +59,11 @@ function getExtensionBadge(path: string, isDir: boolean): string {
 function renderCardFallbackIcon(isDir: boolean): React.JSX.Element {
   if (isDir) {
     return (
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H9l2 2.2h7.5A2.5 2.5 0 0 1 21 8.7v8.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11z" />
-      </svg>
+      <IconFolder24 />
     );
   }
   return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6.5 3.5h8l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5.5 20V5a1.5 1.5 0 0 1 1-1.5z" />
-      <path d="M14 3.5v4h4" />
-    </svg>
+    <IconFile24 />
   );
 }
 

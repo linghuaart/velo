@@ -1,6 +1,6 @@
 [package]
 name = "cardinal"
-version = "1.3.0"
+version = "2.0.0"
 description = "Velo — 100x fast native macOS local file search"
 authors = ["ldm2993593805@163.com"]
 edition = "2024"
@@ -31,7 +31,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.22"
 rayon = "1.10"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSFileManager", "NSError"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString", "NSURL", "NSFileManager", "NSError"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSOpenPanel", "NSPasteboard", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow"] }
 objc2-quick-look-ui = "0.3"
 parking_lot = "0.12"
@@ -48,6 +48,8 @@ fswalk.path = "../../fswalk"
 fs-icon.path = "../../fs-icon"
 file-tags.path = "../../file-tags"
 search-cancel.path = "../../search-cancel"
+velo-ai.path = "../../velo-ai"
+velo-ai-runtime.path = "../../velo-ai-runtime"
 camino = "1.2.1"
 
 [features]

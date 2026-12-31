@@ -113,7 +113,7 @@ pub struct RescanRequest {
 #[derive(Default)]
 pub(crate) struct SortedViewCache {
     slab_indices: Vec<SlabIndex>,
-    nodes: Vec<SearchResultNode>,
+    nodes: Arc<Vec<SearchResultNode>>,
 }
 
 pub(crate) type SharedSortedViewCache = Arc<Mutex<Option<SortedViewCache>>>;
@@ -191,24 +191,24 @@ impl SearchState {
         })
     }
 
-    fn fetch_sorted_nodes(&self, slab_indices: &[SlabIndex]) -> Vec<SearchResultNode> {
+    fn fetch_sorted_nodes(&self, slab_indices: &[SlabIndex]) -> Arc<Vec<SearchResultNode>> {
         if slab_indices.is_empty() {
-            return Vec::new();
+            return Arc::new(Vec::new());
         }
 
         let mut cache_guard = self.sorted_view_cache.lock();
         if let Some(cached) = cache_guard
             .as_ref()
             .filter(|cache| cache.slab_indices == slab_indices)
-            .map(|cache| cache.nodes.clone())
+            .map(|cache| Arc::clone(&cache.nodes))
         {
             return cached;
         }
 
-        let nodes = self.request_nodes(slab_indices.to_vec());
+        let nodes = Arc::new(self.request_nodes(slab_indices.to_vec()));
         *cache_guard = Some(SortedViewCache {
             slab_indices: slab_indices.to_vec(),
-            nodes: nodes.clone(),
+            nodes: Arc::clone(&nodes),
         });
         nodes
     }
@@ -591,7 +591,7 @@ pub fn get_sorted_view(
     let nodes = state.fetch_sorted_nodes(&results);
     let mut entries: Vec<SortEntry> = results
         .into_iter()
-        .zip(nodes)
+        .zip(nodes.iter().cloned())
         .map(|(slab_index, node)| SortEntry::new(slab_index, node))
         .collect();
 
@@ -616,7 +616,7 @@ pub fn get_smart_ranked_view(
     let nodes = state.fetch_sorted_nodes(&results);
     let mut entries: Vec<SortEntry> = results
         .into_iter()
-        .zip(nodes)
+        .zip(nodes.iter().cloned())
         .map(|(slab_index, node)| SortEntry::new(slab_index, node))
         .collect();
 

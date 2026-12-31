@@ -1,0 +1,245 @@
+{
+  "ai": {
+    "common": {
+      "enabled": "已启用",
+      "disabled": "已关闭",
+      "loading": "加载中…",
+      "cancel": "取消",
+      "confirm": "确认",
+      "save": "保存",
+      "close": "关闭",
+      "delete": "删除",
+      "retry": "重试",
+      "copy": "复制",
+      "copied": "已复制",
+      "open": "打开",
+      "clear": "清空",
+      "refresh": "刷新",
+      "browse": "选择…",
+      "mb": "{{value}} MB",
+      "gb": "{{value}} GB"
+    },
+    "toggle": {
+      "fastMode": "极速文件名",
+      "aiMode": "AI 多模态",
+      "optInBadge": "可选扩展",
+      "zeroOverheadBadge": "默认关闭 · 零内存开销 · 不影响极速搜索"
+    },
+    "settings": {
+      "tabTitle": "AI 语义扩展",
+      "heading": "启用 AI 多模态语义扩展（EmbeddingGemma 2）",
+      "subtitle": "完全本地运行、手动开启。支持按画面描述、文档含义、截图 OCR、音视频片段、主色色卡和以图搜图检索精选文件夹。",
+      "privacyNote": "所有模型推理与向量索引均在你的 Mac 本地完成，零云端上传。关闭后立即停止后台任务、退出 llama-server 并释放全部向量内存。",
+      "masterSwitch": "启用 AI 多模态语义扩展",
+      "masterSwitchHint": "关闭时仅保留约 200B 配置，不打开数据库、不占内存、不启动模型进程。",
+      "sections": {
+        "runtime": "推理运行时（llama-server）",
+        "models": "本地模型管理",
+        "folders": "索引文件夹与范围",
+        "indexing": "索引控制与模态选项",
+        "performance": "向量维度与内存回收"
+      }
+    },
+    "runtime": {
+      "title": "llama-server 状态",
+      "found": "已检测到",
+      "missing": "未检测到 llama-server",
+      "version": "版本：{{version}}",
+      "path": "路径：{{path}}",
+      "installHint": "请通过 Homebrew 安装 llama.cpp 以启用本地 Metal 加速推理：",
+      "installCommand": "brew install llama.cpp",
+      "copyCommand": "复制安装命令",
+      "customPathLabel": "自定义 llama-server 路径（可选）",
+      "customPathPlaceholder": "/opt/homebrew/bin/llama-server",
+      "customPathHint": "留空则自动按应用内置目录、Homebrew 与 PATH 顺序探测。",
+      "modeLabel": "当前运行模式",
+      "modes": {
+        "stopped": "已停止（0 MB）",
+        "query_text": "仅文本查询（约 250 MB）",
+        "multimodal": "多模态索引/识图（约 1 GB）"
+      }
+    },
+    "models": {
+      "title": "EmbeddingGemma 2 Q8_0 模型",
+      "mirrorLabel": "下载源",
+      "mirrors": {
+        "huggingface": "HuggingFace 官方源",
+        "hf_mirror": "国内镜像源（hf-mirror.com）"
+      },
+      "mirrorHint": "中国大陆网络建议切换至 hf-mirror.com 镜像源，支持断点续传与 SHA-256 校验。",
+      "textModelTitle": "文本语义模型",
+      "textModelDesc": "用于语义检索、文档与代码理解（embeddinggemma-2-Q8_0.gguf）",
+      "textModelSize": "约 310 MB",
+      "mediaModelTitle": "视觉与音频多模态模型",
+      "mediaModelDesc": "用于图片理解、以图搜图、PDF 扫描页与音视频检索（mmproj-embeddinggemma-2-Q8_0.gguf）",
+      "mediaModelSize": "约 555 MB",
+      "includeMediaToggle": "同时下载视觉/音频多模态模型（推荐）",
+      "status": {
+        "ready": "已就绪",
+        "missing": "未下载",
+        "downloading": "下载中",
+        "verifying": "校验 SHA-256…",
+        "failed": "下载失败"
+      },
+      "actions": {
+        "download": "一键下载模型",
+        "downloadMedia": "补下载多模态模型",
+        "cancelDownload": "取消下载",
+        "deleteModels": "删除本地模型",
+        "confirmDelete": "确认删除已下载的全部本地模型文件？删除后需重新下载才能使用语义搜索。"
+      },
+      "progress": {
+        "speed": "{{speed}}/s",
+        "ratio": "{{downloaded}} / {{total}}",
+        "file": "当前文件：{{file}}",
+        "done": "模型下载与校验完成",
+        "cancelled": "下载已取消"
+      }
+    },
+    "indexing": {
+      "foldersTitle": "AI 索引文件夹",
+      "foldersHint": "仅对你主动勾选的工作目录建库，自动跳过 .git、node_modules、私钥证书及 iCloud 占位文件。",
+      "foldersEmpty": "尚未添加任何文件夹。点击「添加文件夹」选择图片、文档、PDF 或素材目录。",
+      "addFolder": "添加文件夹…",
+      "removeFolder": "移除",
+      "codeFoldersTitle": "代码检索目录（可选）",
+      "codeFoldersHint": "对这些目录下的源码使用 EmbeddingGemma 代码检索指令前缀，提升函数与逻辑语义命中率。",
+      "addCodeFolder": "添加代码目录…",
+      "folderStats": "已索引 {{indexed}} / {{total}} · 待处理 {{pending}} · 失败 {{failed}}",
+      "globalStats": "总计 {{total}} 项 · 已索引 {{indexed}} · 向量 {{vectors}} · 索引库 {{size}}",
+      "controls": {
+        "start": "开始增量索引",
+        "forceReindex": "强制全量重建",
+        "pause": "暂停",
+        "resume": "继续",
+        "cancel": "取消索引",
+        "clear": "清空 AI 索引",
+        "confirmClear": "确认清空所有已生成的 AI 向量与索引记录？原始文件不会被删除。"
+      },
+      "progress": {
+        "running": "正在索引 ({{processed}} / {{total}})",
+        "paused": "已暂停（已释放多模态内存）",
+        "currentFile": "当前：{{file}}",
+        "idle": "索引空闲"
+      },
+      "options": {
+        "enableOcr": "启用 macOS Vision 图片与扫描页 OCR",
+        "enableOcrHint": "识别中英文文字（如截图、报价单、发票、款号），提升精确词命中率。",
+        "enableMedia": "启用音频与视频关键帧索引",
+        "enableMediaHint": "检测到 ffmpeg 时按时间切片提取音视频片段，支持按画面和内容跳播。"
+      },
+      "performance": {
+        "mrlTitle": "MRL 向量维度",
+        "mrlHint": "维度越低内存占用越小、检索越快；768d 语义精度最高。",
+        "mrlOptions": {
+          "768": "768d（最高精度 · 默认）",
+          "512": "512d（均衡速度与精度）",
+          "256": "256d（极致省内存）"
+        },
+        "idleUnloadTitle": "空闲自动释放内存",
+        "idleUnloadHint": "无搜索与索引活动后自动关闭 llama-server 并卸载向量缓冲。",
+        "idleOptions": {
+          "60": "1 分钟后释放",
+          "120": "2 分钟后释放（默认）",
+          "300": "5 分钟后释放",
+          "600": "10 分钟后释放"
+        }
+      }
+    },
+    "search": {
+      "placeholder": "描述你要找的内容：如「蓝绿渐变蝴蝶珐琅耳钉 / 上周合同报价单 / 播客讲睡眠的片段」…",
+      "submit": "语义搜索",
+      "codeOnly": "仅代码语义",
+      "statsSummary": "找到 {{count}} 项 · 总耗时 {{elapsed}} ms（编码 {{embed}} ms / 检索 {{search}} ms）· {{vectors}} 条向量",
+      "viewGrid": "网格",
+      "viewList": "列表",
+      "modalities": {
+        "all": "全部",
+        "image": "图片",
+        "document": "文档",
+        "pdf": "PDF",
+        "audio": "音频",
+        "video": "视频",
+        "code": "代码",
+        "web_clip": "网页剪藏"
+      }
+    },
+    "colors": {
+      "label": "主色筛选",
+      "hint": "可单独点选色卡浏览相近色调饰品/图片，也可与语义词或以图搜图叠加。",
+      "custom": "自定义颜色",
+      "tolerance": "容差 ΔE",
+      "toleranceStrict": "严格",
+      "toleranceBalanced": "均衡",
+      "toleranceLoose": "宽松",
+      "clear": "清除色卡",
+      "presets": {
+        "peacockBlue": "孔雀蓝",
+        "emerald": "祖母绿",
+        "cinnabar": "朱砂红",
+        "giltGold": "鎏金色",
+        "royalBlue": "宝蓝",
+        "lilac": "丁香紫",
+        "coralPink": "珊瑚粉",
+        "porcelainWhite": "瓷白",
+        "inkBlack": "墨黑"
+      }
+    },
+    "imageSearch": {
+      "title": "以图搜图",
+      "dropHint": "拖入参考图片到这里，快速寻找相似款与相近配色",
+      "pasteClipboard": "粘贴剪贴板图片",
+      "pickFile": "选择参考图",
+      "activeRef": "当前参考图：{{name}}",
+      "clearRef": "清除参考图"
+    },
+    "badges": {
+      "semantic": "画面语义",
+      "keyword": "关键词",
+      "ocr": "OCR 文字",
+      "visual_similar": "以图搜图",
+      "color": "主色匹配",
+      "page": "第 {{page}} 页",
+      "time": "{{time}}"
+    },
+    "actions": {
+      "findSimilar": "找相似款",
+      "copyImage": "复制图片",
+      "openHit": "打开",
+      "openAtPage": "跳到第 {{page}} 页",
+      "openAtTime": "跳到 {{time}}",
+      "revealInFinder": "访达定位",
+      "openSettings": "前往 AI 设置"
+    },
+    "empty": {
+      "disabledTitle": "AI 多模态语义扩展尚未开启",
+      "disabledDesc": "默认保持关闭以维持零内存开销与 9ms 极速搜索。如需语义、OCR、色卡或以图搜图，请先在偏好设置中开启。",
+      "noModelTitle": "尚未下载本地模型",
+      "noModelDesc": "请前往 AI 设置下载 EmbeddingGemma 2 Q8_0 模型（支持 HuggingFace 与国内镜像源断点续传）。",
+      "noFoldersTitle": "尚未建立 AI 索引",
+      "noFoldersDesc": "请先添加需要语义检索的文件夹并运行一次增量索引。",
+      "idleTitle": "输入描述、点选主色或粘贴参考图开始检索",
+      "idleDesc": "支持中英文混合查询、款号精确匹配、珐琅主色筛选与本地以图搜图。",
+      "noResultsTitle": "没有找到匹配结果",
+      "noResultsDesc": "尝试放宽主色容差、切换模态筛选，或换用更简短的描述词。"
+    },
+    "errors": {
+      "disabled": "AI 模块当前未启用，请先在偏好设置中开启。",
+      "modelMissing": "文本语义模型尚未下载，请先完成模型下载。",
+      "mediaModelMissing": "该功能需要视觉/音频多模态模型（555 MB），请先补下载。",
+      "llamaMissing": "未找到 llama-server，请运行 brew install llama.cpp 或指定自定义路径。",
+      "downloadInProgress": "模型下载正在进行中，请勿重复启动。",
+      "downloadFailed": "模型下载失败：{{message}}",
+      "indexInProgress": "索引任务正在运行中。",
+      "indexFailed": "索引失败：{{message}}",
+      "noFolders": "请先至少添加一个要索引的文件夹。",
+      "clipboardEmpty": "剪贴板中没有可用的 PNG/TIFF 图片。",
+      "clipboardTooLarge": "剪贴板图片超过 25 MB 限制。",
+      "searchFailed": "AI 检索失败：{{message}}",
+      "openFailed": "打开文件失败：{{message}}",
+      "folderPickFailed": "无法打开文件夹选择器。",
+      "deleteFailed": "删除模型失败：{{message}}",
+      "clearFailed": "清空索引失败：{{message}}"
+    }
+  }
+}

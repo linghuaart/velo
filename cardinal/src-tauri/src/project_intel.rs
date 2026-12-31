@@ -1,3 +1,4 @@
+use crate::velo_actions::{is_cloud_placeholder_path, is_dataless_file};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -11,12 +12,8 @@ const MAX_GIT_PARENT_DEPTH: usize = 16;
 const HEAD_READ_LIMIT: usize = 1_024;
 const GITDIR_FILE_READ_LIMIT: usize = 4_096;
 
-#[cfg(target_os = "macos")]
-const SF_DATALESS: u32 = 0x4000_0000;
-
 const SYSTEM_PREFIXES: &[&str] = &["/System", "/Library", "/Applications", "/usr", "/private"];
 const STRICT_SKIP_GIT_PROBE_PREFIXES: &[&str] = &["/System", "/Library", "/Applications", "/usr"];
-const CLOUD_PLACEHOLDER_SEGMENTS: &[&str] = &["library/cloudstorage", "mobile documents"];
 
 const BUILD_ARTIFACT_SEGMENTS: &[&str] = &[
     "node_modules",
@@ -82,24 +79,6 @@ pub(crate) struct GitRepoMeta {
     pub repo_root: PathBuf,
     pub git_branch: Option<String>,
     pub is_worktree: bool,
-}
-
-#[cfg(target_os = "macos")]
-fn is_dataless_file(meta: &fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt as MacMetadataExt;
-    meta.st_flags() & SF_DATALESS != 0
-}
-
-#[cfg(not(target_os = "macos"))]
-fn is_dataless_file(_meta: &fs::Metadata) -> bool {
-    false
-}
-
-fn is_cloud_placeholder_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy().to_ascii_lowercase();
-    CLOUD_PLACEHOLDER_SEGMENTS
-        .iter()
-        .any(|segment| raw.contains(segment))
 }
 
 fn is_system_path(path: &Path) -> bool {

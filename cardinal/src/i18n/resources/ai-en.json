@@ -1,0 +1,245 @@
+{
+  "ai": {
+    "common": {
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "loading": "Loading…",
+      "cancel": "Cancel",
+      "confirm": "Confirm",
+      "save": "Save",
+      "close": "Close",
+      "delete": "Delete",
+      "retry": "Retry",
+      "copy": "Copy",
+      "copied": "Copied",
+      "open": "Open",
+      "clear": "Clear",
+      "refresh": "Refresh",
+      "browse": "Choose…",
+      "mb": "{{value}} MB",
+      "gb": "{{value}} GB"
+    },
+    "toggle": {
+      "fastMode": "Fast Filename",
+      "aiMode": "AI Multimodal",
+      "optInBadge": "Optional Add-on",
+      "zeroOverheadBadge": "Off by default · Zero RAM · Zero impact on fast search"
+    },
+    "settings": {
+      "tabTitle": "AI Semantic Search",
+      "heading": "Enable AI Multimodal Semantic Search (EmbeddingGemma 2)",
+      "subtitle": "100% local and opt-in. Search curated folders by visual description, document meaning, OCR text, audio/video moments, dominant color swatches, and reference images.",
+      "privacyNote": "All model inference and vector indexing stay strictly on your Mac with zero cloud uploads. Disabling stops background tasks, terminates llama-server, and frees all vector memory immediately.",
+      "masterSwitch": "Enable AI Multimodal Extension",
+      "masterSwitchHint": "When disabled, only a ~200 B config is kept in memory—no SQLite handle, no vectors, no server process.",
+      "sections": {
+        "runtime": "Inference Runtime (llama-server)",
+        "models": "Local Model Manager",
+        "folders": "Indexed Folders & Scope",
+        "indexing": "Indexing Controls & Modalities",
+        "performance": "Vector Dimensions & Idle Unload"
+      }
+    },
+    "runtime": {
+      "title": "llama-server Status",
+      "found": "Detected",
+      "missing": "llama-server not found",
+      "version": "Version: {{version}}",
+      "path": "Path: {{path}}",
+      "installHint": "Install llama.cpp via Homebrew to enable local Metal-accelerated inference:",
+      "installCommand": "brew install llama.cpp",
+      "copyCommand": "Copy command",
+      "customPathLabel": "Custom llama-server path (optional)",
+      "customPathPlaceholder": "/opt/homebrew/bin/llama-server",
+      "customPathHint": "Leave blank to auto-detect from app bundle, Homebrew, and PATH.",
+      "modeLabel": "Active runtime mode",
+      "modes": {
+        "stopped": "Stopped (0 MB)",
+        "query_text": "Text Query Only (~250 MB)",
+        "multimodal": "Multimodal Indexing / Image (~1 GB)"
+      }
+    },
+    "models": {
+      "title": "EmbeddingGemma 2 Q8_0 Models",
+      "mirrorLabel": "Download mirror",
+      "mirrors": {
+        "huggingface": "HuggingFace Official",
+        "hf_mirror": "China Mirror (hf-mirror.com)"
+      },
+      "mirrorHint": "Switch to hf-mirror.com for faster downloads in mainland China. Resumable with SHA-256 verification.",
+      "textModelTitle": "Text Embedding Model",
+      "textModelDesc": "Powers semantic text, document, and code search (embeddinggemma-2-Q8_0.gguf)",
+      "textModelSize": "~310 MB",
+      "mediaModelTitle": "Vision & Audio Multimodal Model",
+      "mediaModelDesc": "Powers image understanding, image-to-image, scanned PDFs, and audio/video search (mmproj-embeddinggemma-2-Q8_0.gguf)",
+      "mediaModelSize": "~555 MB",
+      "includeMediaToggle": "Also download Vision/Audio multimodal model (recommended)",
+      "status": {
+        "ready": "Ready",
+        "missing": "Not downloaded",
+        "downloading": "Downloading",
+        "verifying": "Verifying SHA-256…",
+        "failed": "Failed"
+      },
+      "actions": {
+        "download": "Download Models",
+        "downloadMedia": "Download Multimodal Model",
+        "cancelDownload": "Cancel Download",
+        "deleteModels": "Delete Local Models",
+        "confirmDelete": "Delete all downloaded local model files? You will need to download them again to use semantic search."
+      },
+      "progress": {
+        "speed": "{{speed}}/s",
+        "ratio": "{{downloaded}} / {{total}}",
+        "file": "Current file: {{file}}",
+        "done": "Model download and verification complete",
+        "cancelled": "Download cancelled"
+      }
+    },
+    "indexing": {
+      "foldersTitle": "AI Indexed Folders",
+      "foldersHint": "Indexes only folders you explicitly add. Automatically skips .git, node_modules, private keys, and iCloud placeholders.",
+      "foldersEmpty": "No folders added yet. Click \"Add Folder…\" to select image, document, PDF, or media directories.",
+      "addFolder": "Add Folder…",
+      "removeFolder": "Remove",
+      "codeFoldersTitle": "Code Search Folders (optional)",
+      "codeFoldersHint": "Uses EmbeddingGemma's code retrieval prompt prefix for source directories to improve code-semantic matching.",
+      "addCodeFolder": "Add Code Folder…",
+      "folderStats": "Indexed {{indexed}} / {{total}} · Pending {{pending}} · Failed {{failed}}",
+      "globalStats": "Total {{total}} · Indexed {{indexed}} · Vectors {{vectors}} · Index DB {{size}}",
+      "controls": {
+        "start": "Start Incremental Index",
+        "forceReindex": "Force Full Reindex",
+        "pause": "Pause",
+        "resume": "Resume",
+        "cancel": "Cancel Index",
+        "clear": "Clear AI Index",
+        "confirmClear": "Clear all generated AI vectors and index entries? Your original files will not be touched."
+      },
+      "progress": {
+        "running": "Indexing ({{processed}} / {{total}})",
+        "paused": "Paused (multimodal memory released)",
+        "currentFile": "Current: {{file}}",
+        "idle": "Indexer idle"
+      },
+      "options": {
+        "enableOcr": "Enable macOS Vision OCR for images & scanned PDFs",
+        "enableOcrHint": "Extracts Chinese and English text from screenshots, quotes, invoices, and SKU labels.",
+        "enableMedia": "Enable audio & video keyframe indexing",
+        "enableMediaHint": "Uses ffmpeg (when installed) to sample audio windows and video keyframes with timestamp jump support."
+      },
+      "performance": {
+        "mrlTitle": "MRL Vector Dimension",
+        "mrlHint": "Smaller dimensions reduce RAM usage and speed up search; 768d offers maximum semantic accuracy.",
+        "mrlOptions": {
+          "768": "768d (Best accuracy · Default)",
+          "512": "512d (Balanced)",
+          "256": "256d (Lowest memory)"
+        },
+        "idleUnloadTitle": "Idle Memory Unload",
+        "idleUnloadHint": "Automatically stops llama-server and frees vector buffers after inactivity.",
+        "idleOptions": {
+          "60": "After 1 minute",
+          "120": "After 2 minutes (Default)",
+          "300": "After 5 minutes",
+          "600": "After 10 minutes"
+        }
+      }
+    },
+    "search": {
+      "placeholder": "Describe what you want to find: e.g. \"teal butterfly enamel earrings / last week's quote / sleep podcast clip\"…",
+      "submit": "Search",
+      "codeOnly": "Code only",
+      "statsSummary": "{{count}} hits · {{elapsed}} ms total (embed {{embed}} ms / search {{search}} ms) · {{vectors}} vectors",
+      "viewGrid": "Grid",
+      "viewList": "List",
+      "modalities": {
+        "all": "All",
+        "image": "Images",
+        "document": "Documents",
+        "pdf": "PDF",
+        "audio": "Audio",
+        "video": "Video",
+        "code": "Code",
+        "web_clip": "Web Clips"
+      }
+    },
+    "colors": {
+      "label": "Dominant Color",
+      "hint": "Click a swatch to browse matching jewelry/image tones alone or combined with text/image search.",
+      "custom": "Custom color",
+      "tolerance": "Tolerance ΔE",
+      "toleranceStrict": "Strict",
+      "toleranceBalanced": "Balanced",
+      "toleranceLoose": "Loose",
+      "clear": "Clear color",
+      "presets": {
+        "peacockBlue": "Peacock Blue",
+        "emerald": "Emerald",
+        "cinnabar": "Cinnabar Red",
+        "giltGold": "Gilt Gold",
+        "royalBlue": "Royal Blue",
+        "lilac": "Lilac",
+        "coralPink": "Coral Pink",
+        "porcelainWhite": "Porcelain White",
+        "inkBlack": "Ink Black"
+      }
+    },
+    "imageSearch": {
+      "title": "Image-to-Image",
+      "dropHint": "Drop a reference image here to find visually similar items and tones",
+      "pasteClipboard": "Paste Clipboard Image",
+      "pickFile": "Choose Reference Image",
+      "activeRef": "Reference: {{name}}",
+      "clearRef": "Clear reference"
+    },
+    "badges": {
+      "semantic": "Semantic",
+      "keyword": "Keyword",
+      "ocr": "OCR Text",
+      "visual_similar": "Visual Match",
+      "color": "Color Match",
+      "page": "Page {{page}}",
+      "time": "{{time}}"
+    },
+    "actions": {
+      "findSimilar": "Find Similar",
+      "copyImage": "Copy Image",
+      "openHit": "Open",
+      "openAtPage": "Open page {{page}}",
+      "openAtTime": "Jump to {{time}}",
+      "revealInFinder": "Reveal in Finder",
+      "openSettings": "Open AI Settings"
+    },
+    "empty": {
+      "disabledTitle": "AI Multimodal Extension is Off",
+      "disabledDesc": "Kept off by default for zero RAM overhead and instant filename search. Enable it in Preferences to unlock semantic, OCR, color, and image-to-image search.",
+      "noModelTitle": "Local Models Not Downloaded",
+      "noModelDesc": "Open AI Settings to download EmbeddingGemma 2 Q8_0 models (supports resumable HuggingFace and hf-mirror downloads).",
+      "noFoldersTitle": "No AI Index Yet",
+      "noFoldersDesc": "Add folders you want to search semantically and run an incremental index.",
+      "idleTitle": "Describe an item, pick a color swatch, or paste an image",
+      "idleDesc": "Supports bilingual queries, exact SKU matching, enamel dominant-color filters, and local image-to-image search.",
+      "noResultsTitle": "No matching results",
+      "noResultsDesc": "Try widening the color tolerance, switching modality filters, or using a shorter description."
+    },
+    "errors": {
+      "disabled": "The AI module is disabled. Enable it in Preferences first.",
+      "modelMissing": "Text embedding model is not downloaded yet.",
+      "mediaModelMissing": "The Vision/Audio multimodal model (~555 MB) is required for this feature.",
+      "llamaMissing": "llama-server was not found. Install it via brew install llama.cpp or set a custom path.",
+      "downloadInProgress": "A model download is already in progress.",
+      "downloadFailed": "Model download failed: {{message}}",
+      "indexInProgress": "An indexing job is already running.",
+      "indexFailed": "Indexing failed: {{message}}",
+      "noFolders": "Please add at least one folder to index.",
+      "clipboardEmpty": "No PNG or TIFF image found on the clipboard.",
+      "clipboardTooLarge": "Clipboard image exceeds the 25 MB limit.",
+      "searchFailed": "AI search failed: {{message}}",
+      "openFailed": "Failed to open file: {{message}}",
+      "folderPickFailed": "Could not open the folder picker.",
+      "deleteFailed": "Failed to delete models: {{message}}",
+      "clearFailed": "Failed to clear index: {{message}}"
+    }
+  }
+}

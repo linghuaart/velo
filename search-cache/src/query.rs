@@ -1975,6 +1975,15 @@ fn filter_nodes(
     Some(filtered)
 }
 
+const SMALL_SET_RHS_THRESHOLD: usize = 32;
+const SMALL_SET_PRODUCT_THRESHOLD: usize = 1024;
+
+#[inline]
+fn use_linear_set_scan(lhs_len: usize, rhs_len: usize) -> bool {
+    rhs_len <= SMALL_SET_RHS_THRESHOLD
+        || lhs_len.saturating_mul(rhs_len) <= SMALL_SET_PRODUCT_THRESHOLD
+}
+
 fn intersect_in_place(
     values: &mut Vec<SlabIndex>,
     rhs: &[SlabIndex],
@@ -1988,8 +1997,12 @@ fn intersect_in_place(
         values.clear();
         return Some(());
     }
-    let rhs_set: HashSet<SlabIndex> = rhs.iter().copied().collect();
-    values.retain(|index| rhs_set.contains(index));
+    if use_linear_set_scan(values.len(), rhs.len()) {
+        values.retain(|index| rhs.contains(index));
+    } else {
+        let rhs_set: HashSet<SlabIndex> = rhs.iter().copied().collect();
+        values.retain(|index| rhs_set.contains(index));
+    }
     Some(())
 }
 
@@ -2002,7 +2015,11 @@ fn difference_in_place(
     if values.is_empty() || rhs.is_empty() {
         return Some(());
     }
-    let rhs_set: HashSet<SlabIndex> = rhs.iter().copied().collect();
-    values.retain(|index| !rhs_set.contains(index));
+    if use_linear_set_scan(values.len(), rhs.len()) {
+        values.retain(|index| !rhs.contains(index));
+    } else {
+        let rhs_set: HashSet<SlabIndex> = rhs.iter().copied().collect();
+        values.retain(|index| !rhs_set.contains(index));
+    }
     Some(())
 }

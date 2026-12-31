@@ -1,3 +1,5 @@
+import { getStorage } from './shared';
+
 export const PINNED_ITEMS_STORAGE_KEY = 'velo.pinnedItems';
 export const MAX_PINNED_ITEMS = 12;
 
@@ -5,17 +7,6 @@ export type PinnedItem = {
   path: string;
   pinnedAt: number;
 };
-
-function getStorage(): Storage | null {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  try {
-    return window.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
 
 function normalizePinnedItems(raw: unknown): PinnedItem[] {
   if (!Array.isArray(raw)) {

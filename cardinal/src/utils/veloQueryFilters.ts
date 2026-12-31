@@ -5,6 +5,7 @@ import type {
   SizePreset,
   SyntaxSuggestion,
 } from '../types/velo';
+import { getStorage } from './shared';
 
 export const SAVED_SEARCHES_STORAGE_KEY = 'velo.savedSearches';
 
@@ -401,52 +402,94 @@ const CONTEXTUAL_VALUE_SUGGESTIONS: Record<string, readonly SyntaxSuggestion[]> 
   ],
 };
 
-type TokenSpan = {
-  value: string;
-  start: number;
-  end: number;
-  quoted: boolean;
+const UNICODE_WS_RE = /\s/;
+const TRAILING_WS_RE = /\s$/;
+const LEADING_WS_RE = /^\s/;
+const TRAILING_SLASHES_RE = /\/+$/;
+const DOUBLE_QUOTE_GLOBAL_RE = /"/g;
+const ENDS_WITH_COLON_OR_BANG_RE = /[:!]$/;
+
+function isWhitespaceCharCode(code: number): boolean {
+  if (code === 32) return true;
+  if (code > 32 && code < 160) return false;
+  if (code < 32) {
+    return code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+  }
+  return code === 160 || UNICODE_WS_RE.test(String.fromCharCode(code));
+}
+
+function toLowerIfNeeded(str: string): string {
+  for (let i = 0, len = str.length; i < len; i += 1) {
+    const c = str.charCodeAt(i);
+    if ((c >= 65 && c <= 90) || c >= 128) {
+      return str.toLowerCase();
+    }
+  }
+  return str;
+}
+
+function equalsAsciiIgnoreCase(
+  str: string,
+  start: number,
+  end: number,
+  lowerTarget: string,
+): boolean {
+  const len = lowerTarget.length;
+  if (end - start !== len) return false;
+  for (let i = 0; i < len; i += 1) {
+    let c = str.charCodeAt(start + i);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== lowerTarget.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function startsWithAsciiIgnoreCase(
+  str: string,
+  start: number,
+  end: number,
+  lowerPrefix: string,
+): boolean {
+  const len = lowerPrefix.length;
+  if (end - start < len) return false;
+  for (let i = 0; i < len; i += 1) {
+    let c = str.charCodeAt(start + i);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== lowerPrefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+type IndexedSuggestion = {
+  item: SyntaxSuggestion;
+  tokenLower: string;
+  titleZhLower: string;
+  titleEnLower: string;
+  haystack: string;
 };
 
-function tokenizeQuery(query: string): TokenSpan[] {
-  const tokens: TokenSpan[] = [];
-  let i = 0;
-  const len = query.length;
-
-  while (i < len) {
-    while (i < len && /\s/.test(query[i])) {
-      i += 1;
-    }
-    if (i >= len) break;
-
-    const start = i;
-    let inQuotes = false;
-    let hasQuotes = false;
-
-    while (i < len) {
-      const ch = query[i];
-      if (ch === '"' && query[i - 1] !== '\\') {
-        inQuotes = !inQuotes;
-        hasQuotes = true;
-        i += 1;
-        continue;
-      }
-      if (!inQuotes && /\s/.test(ch)) {
-        break;
-      }
-      i += 1;
-    }
-
-    tokens.push({
-      value: query.slice(start, i),
-      start,
-      end: i,
-      quoted: hasQuotes,
-    });
-  }
-
-  return tokens;
+function indexSuggestions(items: readonly SyntaxSuggestion[]): readonly IndexedSuggestion[] {
+  return items.map((item) => {
+    const tokenLower = item.token.toLowerCase();
+    const titleZhLower = item.titleZh.toLowerCase();
+    const titleEnLower = item.titleEn.toLowerCase();
+    return {
+      item,
+      tokenLower,
+      titleZhLower,
+      titleEnLower,
+      haystack: `${tokenLower}\0${titleEnLower}\0${titleZhLower}`,
+    };
+  });
 }
+
+const INDEXED_SYNTAX_OPERATORS: readonly IndexedSuggestion[] = indexSuggestions(SYNTAX_OPERATORS);
+const CONTEXTUAL_VALUE_MAP = new Map<string, readonly IndexedSuggestion[]>(
+  Object.entries(CONTEXTUAL_VALUE_SUGGESTIONS).map(([prefix, values]) => [
+    prefix,
+    indexSuggestions(values),
+  ]),
+);
 
 function normalizeExtList(raw: string): string {
   return raw
@@ -458,44 +501,85 @@ function normalizeExtList(raw: string): string {
     .join(';');
 }
 
-const IMAGE_EXT_SIGNATURE = normalizeExtList(CATEGORY_TOKEN_MAP.image.slice('ext:'.length));
-const CODE_EXT_SIGNATURE = normalizeExtList(CATEGORY_TOKEN_MAP.code.slice('ext:'.length));
+const IMAGE_EXT_RAW_LOWER = CATEGORY_TOKEN_MAP.image.slice(4).toLowerCase();
+const CODE_EXT_RAW_LOWER = CATEGORY_TOKEN_MAP.code.slice(4).toLowerCase();
+const IMAGE_EXT_SIGNATURE = normalizeExtList(IMAGE_EXT_RAW_LOWER);
+const CODE_EXT_SIGNATURE = normalizeExtList(CODE_EXT_RAW_LOWER);
 
-function matchCategoryToken(token: string): Exclude<FilterCategory, 'all'> | null {
-  const lower = token.toLowerCase();
-  if (lower === 'folder:') return 'folder';
-  if (lower === 'doc:') return 'doc';
-  if (lower === 'video:') return 'video';
-  if (lower === 'audio:') return 'audio';
-  if (lower.startsWith('ext:')) {
-    const signature = normalizeExtList(lower.slice(4));
-    if (signature === IMAGE_EXT_SIGNATURE) return 'image';
-    if (signature === CODE_EXT_SIGNATURE) return 'code';
+function matchCategoryTokenSlice(
+  query: string,
+  start: number,
+  end: number,
+): Exclude<FilterCategory, 'all'> | null {
+  const len = end - start;
+  if (len < 4) return null;
+  let first = query.charCodeAt(start);
+  if (first >= 65 && first <= 90) first += 32;
+  switch (first) {
+    case 102: // f
+      return equalsAsciiIgnoreCase(query, start, end, 'folder:') ? 'folder' : null;
+    case 100: // d
+      return equalsAsciiIgnoreCase(query, start, end, 'doc:') ? 'doc' : null;
+    case 118: // v
+      return equalsAsciiIgnoreCase(query, start, end, 'video:') ? 'video' : null;
+    case 97: // a
+      return equalsAsciiIgnoreCase(query, start, end, 'audio:') ? 'audio' : null;
+    case 101: {
+      // e
+      if (len <= 4 || !startsWithAsciiIgnoreCase(query, start, end, 'ext:')) {
+        return null;
+      }
+      if (equalsAsciiIgnoreCase(query, start + 4, end, IMAGE_EXT_RAW_LOWER)) {
+        return 'image';
+      }
+      if (equalsAsciiIgnoreCase(query, start + 4, end, CODE_EXT_RAW_LOWER)) {
+        return 'code';
+      }
+      const extLen = len - 4;
+      if (extLen >= IMAGE_EXT_SIGNATURE.length) {
+        const signature = normalizeExtList(query.slice(start + 4, end));
+        if (signature === IMAGE_EXT_SIGNATURE) return 'image';
+        if (signature === CODE_EXT_SIGNATURE) return 'code';
+      }
+      return null;
+    }
+    default:
+      return null;
   }
-  return null;
 }
 
-function matchSizeToken(token: string): Exclude<SizePreset, 'any'> | null {
-  const lower = token.toLowerCase();
-  if (lower === 'size:>10mb') return '10mb';
-  if (lower === 'size:>100mb') return '100mb';
-  if (lower === 'size:>1gb') return '1gb';
-  return null;
+function matchSizeTokenSlice(
+  query: string,
+  start: number,
+  end: number,
+): Exclude<SizePreset, 'any'> | null {
+  switch (end - start) {
+    case 9:
+      return equalsAsciiIgnoreCase(query, start, end, 'size:>1gb') ? '1gb' : null;
+    case 10:
+      return equalsAsciiIgnoreCase(query, start, end, 'size:>10mb') ? '10mb' : null;
+    case 11:
+      return equalsAsciiIgnoreCase(query, start, end, 'size:>100mb') ? '100mb' : null;
+    default:
+      return null;
+  }
 }
 
-function matchDateToken(token: string): Exclude<DatePreset, 'any'> | null {
-  const lower = token.toLowerCase();
-  if (lower === 'dm:today') return 'today';
-  if (lower === 'dm:pastweek') return 'week';
-  if (lower === 'dm:pastmonth') return 'month';
-  return null;
-}
-
-function rebuildQuery(tokens: readonly string[]): string {
-  return tokens
-    .map((token) => token.trim())
-    .filter(Boolean)
-    .join(' ');
+function matchDateTokenSlice(
+  query: string,
+  start: number,
+  end: number,
+): Exclude<DatePreset, 'any'> | null {
+  switch (end - start) {
+    case 8:
+      return equalsAsciiIgnoreCase(query, start, end, 'dm:today') ? 'today' : null;
+    case 11:
+      return equalsAsciiIgnoreCase(query, start, end, 'dm:pastweek') ? 'week' : null;
+    case 12:
+      return equalsAsciiIgnoreCase(query, start, end, 'dm:pastmonth') ? 'month' : null;
+    default:
+      return null;
+  }
 }
 
 export function detectActiveFilters(query: string): {
@@ -507,95 +591,202 @@ export function detectActiveFilters(query: string): {
   let size: SizePreset = 'any';
   let date: DatePreset = 'any';
 
-  for (const span of tokenizeQuery(query)) {
-    if (span.quoted) continue;
+  const len = query.length;
+  let i = 0;
 
-    const matchedCategory = matchCategoryToken(span.value);
-    if (matchedCategory) {
-      category = matchedCategory;
-      continue;
+  while (i < len) {
+    while (i < len && isWhitespaceCharCode(query.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    const start = i;
+    let inQuotes = false;
+    let hasQuotes = false;
+
+    while (i < len) {
+      const ch = query.charCodeAt(i);
+      if (ch === 34 && query.charCodeAt(i - 1) !== 92) {
+        inQuotes = !inQuotes;
+        hasQuotes = true;
+        i += 1;
+        continue;
+      }
+      if (!inQuotes && isWhitespaceCharCode(ch)) {
+        break;
+      }
+      i += 1;
     }
 
-    const matchedSize = matchSizeToken(span.value);
-    if (matchedSize) {
-      size = matchedSize;
-      continue;
-    }
+    if (hasQuotes) continue;
 
-    const matchedDate = matchDateToken(span.value);
-    if (matchedDate) {
-      date = matchedDate;
+    const tokenLen = i - start;
+    if (tokenLen < 4) continue;
+    let first = query.charCodeAt(start);
+    if (first >= 65 && first <= 90) first += 32;
+    if (first === 100) {
+      // 'd': doc: or dm:*
+      if (tokenLen === 4) {
+        if (equalsAsciiIgnoreCase(query, start, i, 'doc:')) category = 'doc';
+      } else {
+        const matchedDate = matchDateTokenSlice(query, start, i);
+        if (matchedDate) date = matchedDate;
+      }
+    } else if (first === 115) {
+      // 's': size:*
+      const matchedSize = matchSizeTokenSlice(query, start, i);
+      if (matchedSize) size = matchedSize;
+    } else if (first === 102 || first === 118 || first === 97 || first === 101) {
+      const matchedCategory = matchCategoryTokenSlice(query, start, i);
+      if (matchedCategory) category = matchedCategory;
     }
   }
 
   return { category, size, date };
 }
 
-export function applyCategoryFilter(query: string, category: FilterCategory): string {
-  const kept = tokenizeQuery(query)
-    .filter((span) => span.quoted || matchCategoryToken(span.value) === null)
-    .map((span) => span.value);
+function rewriteFilteredQuery(
+  query: string,
+  prependToken: string,
+  appendToken: string,
+  mode: 0 | 1 | 2 | 3, // 0=category, 1=size, 2=date, 3=all managed
+): string {
+  const len = query.length;
+  let i = 0;
+  let result = prependToken;
 
-  if (category === 'all') {
-    return rebuildQuery(kept);
+  while (i < len) {
+    while (i < len && isWhitespaceCharCode(query.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    const start = i;
+    let inQuotes = false;
+    let hasQuotes = false;
+
+    while (i < len) {
+      const ch = query.charCodeAt(i);
+      if (ch === 34 && query.charCodeAt(i - 1) !== 92) {
+        inQuotes = !inQuotes;
+        hasQuotes = true;
+        i += 1;
+        continue;
+      }
+      if (!inQuotes && isWhitespaceCharCode(ch)) {
+        break;
+      }
+      i += 1;
+    }
+
+    if (!hasQuotes && i - start >= 4) {
+      if (mode === 0) {
+        if (matchCategoryTokenSlice(query, start, i) !== null) continue;
+      } else if (mode === 1) {
+        if (matchSizeTokenSlice(query, start, i) !== null) continue;
+      } else if (mode === 2) {
+        if (matchDateTokenSlice(query, start, i) !== null) continue;
+      } else if (
+        matchCategoryTokenSlice(query, start, i) !== null ||
+        matchSizeTokenSlice(query, start, i) !== null ||
+        matchDateTokenSlice(query, start, i) !== null
+      ) {
+        continue;
+      }
+    }
+
+    const token = query.slice(start, i);
+    result = result.length > 0 ? `${result} ${token}` : token;
   }
 
-  return rebuildQuery([CATEGORY_TOKEN_MAP[category], ...kept]);
+  if (appendToken) {
+    result = result.length > 0 ? `${result} ${appendToken}` : appendToken;
+  }
+
+  return result;
+}
+
+export function applyCategoryFilter(query: string, category: FilterCategory): string {
+  const prepend = category === 'all' ? '' : CATEGORY_TOKEN_MAP[category];
+  return rewriteFilteredQuery(query, prepend, '', 0);
 }
 
 export function applySizeFilter(query: string, size: SizePreset): string {
-  const kept = tokenizeQuery(query)
-    .filter((span) => span.quoted || matchSizeToken(span.value) === null)
-    .map((span) => span.value);
-
-  if (size === 'any') {
-    return rebuildQuery(kept);
-  }
-
-  return rebuildQuery([...kept, SIZE_TOKEN_MAP[size]]);
+  const append = size === 'any' ? '' : SIZE_TOKEN_MAP[size];
+  return rewriteFilteredQuery(query, '', append, 1);
 }
 
 export function applyDateFilter(query: string, date: DatePreset): string {
-  const kept = tokenizeQuery(query)
-    .filter((span) => span.quoted || matchDateToken(span.value) === null)
-    .map((span) => span.value);
-
-  if (date === 'any') {
-    return rebuildQuery(kept);
-  }
-
-  return rebuildQuery([...kept, DATE_TOKEN_MAP[date]]);
+  const append = date === 'any' ? '' : DATE_TOKEN_MAP[date];
+  return rewriteFilteredQuery(query, '', append, 2);
 }
 
 export function clearManagedFilters(query: string): string {
-  const kept = tokenizeQuery(query)
-    .filter(
-      (span) =>
-        span.quoted ||
-        (matchCategoryToken(span.value) === null &&
-          matchSizeToken(span.value) === null &&
-          matchDateToken(span.value) === null),
-    )
-    .map((span) => span.value);
-
-  return rebuildQuery(kept);
+  return rewriteFilteredQuery(query, '', '', 3);
 }
 
 function getActiveTokenAtCursor(
   query: string,
   cursorPos: number,
 ): { token: string; start: number; end: number; insideQuotes: boolean } {
-  const safeCursor = Math.max(0, Math.min(cursorPos, query.length));
-  const spans = tokenizeQuery(query);
+  const len = query.length;
+  const safeCursor = cursorPos <= 0 ? 0 : cursorPos >= len ? len : cursorPos;
 
-  for (const span of spans) {
-    if (safeCursor >= span.start && safeCursor <= span.end) {
+  if (query.indexOf('"') === -1) {
+    let start = safeCursor;
+    while (start > 0 && !isWhitespaceCharCode(query.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    let end = safeCursor;
+    while (end < len && !isWhitespaceCharCode(query.charCodeAt(end))) {
+      end += 1;
+    }
+    if (start === end) {
+      return { token: '', start: safeCursor, end: safeCursor, insideQuotes: false };
+    }
+    return {
+      token: query.slice(start, end),
+      start,
+      end,
+      insideQuotes: false,
+    };
+  }
+
+  let i = 0;
+  while (i < len) {
+    while (i < len && isWhitespaceCharCode(query.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    const start = i;
+    let inQuotes = false;
+    let hasQuotes = false;
+
+    while (i < len) {
+      const ch = query.charCodeAt(i);
+      if (ch === 34 && query.charCodeAt(i - 1) !== 92) {
+        inQuotes = !inQuotes;
+        hasQuotes = true;
+        i += 1;
+        continue;
+      }
+      if (!inQuotes && isWhitespaceCharCode(ch)) {
+        break;
+      }
+      i += 1;
+    }
+
+    if (safeCursor >= start && safeCursor <= i) {
       return {
-        token: span.value,
-        start: span.start,
-        end: span.end,
-        insideQuotes: span.quoted,
+        token: query.slice(start, i),
+        start,
+        end: i,
+        insideQuotes: hasQuotes,
       };
+    }
+    if (i > safeCursor) {
+      break;
     }
   }
 
@@ -603,48 +794,89 @@ function getActiveTokenAtCursor(
 }
 
 export function getSyntaxSuggestions(query: string, cursorPos: number): SyntaxSuggestion[] {
-  const active = getActiveTokenAtCursor(query, cursorPos);
-  if (active.insideQuotes) {
-    return [];
+  const len = query.length;
+  const safeCursor = cursorPos <= 0 ? 0 : cursorPos >= len ? len : cursorPos;
+  let raw = '';
+
+  if (len === 0) {
+    return SYNTAX_OPERATORS.slice();
   }
 
-  const raw = active.token;
-  if (!raw) {
-    return [...SYNTAX_OPERATORS];
-  }
-
-  const lower = raw.toLowerCase();
-
-  for (const [prefix, values] of Object.entries(CONTEXTUAL_VALUE_SUGGESTIONS)) {
-    if (lower.startsWith(prefix)) {
-      const valueNeedle = lower.slice(prefix.length);
-      if (!valueNeedle) {
-        return [...values];
-      }
-      return values.filter(
-        (item) =>
-          item.token.toLowerCase().includes(lower) ||
-          item.titleZh.toLowerCase().includes(valueNeedle) ||
-          item.titleEn.toLowerCase().includes(valueNeedle),
-      );
+  if (query.indexOf('"') === -1) {
+    let start = safeCursor;
+    while (start > 0 && !isWhitespaceCharCode(query.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    let end = safeCursor;
+    while (end < len && !isWhitespaceCharCode(query.charCodeAt(end))) {
+      end += 1;
+    }
+    if (start === end) {
+      return SYNTAX_OPERATORS.slice();
+    }
+    raw = start === 0 && end === len ? query : query.slice(start, end);
+  } else {
+    const active = getActiveTokenAtCursor(query, safeCursor);
+    if (active.insideQuotes) {
+      return [];
+    }
+    raw = active.token;
+    if (!raw) {
+      return SYNTAX_OPERATORS.slice();
     }
   }
 
-  const matches = SYNTAX_OPERATORS.filter((item) => {
-    const tokenLower = item.token.toLowerCase();
-    return (
-      tokenLower.startsWith(lower) ||
-      tokenLower.includes(lower) ||
-      item.titleEn.toLowerCase().includes(lower) ||
-      item.titleZh.toLowerCase().includes(lower)
-    );
-  });
+  const lower = toLowerIfNeeded(raw);
+  const colonIdx = lower.indexOf(':');
+  if (colonIdx >= 0) {
+    const prefix = colonIdx === lower.length - 1 ? lower : lower.slice(0, colonIdx + 1);
+    const values = CONTEXTUAL_VALUE_MAP.get(prefix);
+    if (values) {
+      if (colonIdx === lower.length - 1) {
+        const out: SyntaxSuggestion[] = new Array(values.length);
+        for (let i = 0; i < values.length; i += 1) {
+          out[i] = values[i].item;
+        }
+        return out;
+      }
+      const valueNeedle = lower.slice(colonIdx + 1);
+      const matched: SyntaxSuggestion[] = [];
+      for (let i = 0; i < values.length; i += 1) {
+        const entry = values[i];
+        if (
+          entry.tokenLower.includes(lower) ||
+          entry.titleZhLower.includes(valueNeedle) ||
+          entry.titleEnLower.includes(valueNeedle)
+        ) {
+          matched.push(entry.item);
+        }
+      }
+      return matched;
+    }
+  }
 
-  return matches.sort((a, b) => {
-    const aStarts = a.token.toLowerCase().startsWith(lower) ? 0 : 1;
-    const bStarts = b.token.toLowerCase().startsWith(lower) ? 0 : 1;
-    return aStarts - bStarts;
-  });
+  const prefixMatches: SyntaxSuggestion[] = [];
+  let otherMatches: SyntaxSuggestion[] | null = null;
+  for (let i = 0; i < INDEXED_SYNTAX_OPERATORS.length; i += 1) {
+    const entry = INDEXED_SYNTAX_OPERATORS[i];
+    if (entry.tokenLower.startsWith(lower)) {
+      prefixMatches.push(entry.item);
+    } else if (entry.haystack.includes(lower)) {
+      if (otherMatches === null) {
+        otherMatches = [entry.item];
+      } else {
+        otherMatches.push(entry.item);
+      }
+    }
+  }
+
+  if (otherMatches === null) {
+    return prefixMatches;
+  }
+  if (prefixMatches.length === 0) {
+    return otherMatches;
+  }
+  return prefixMatches.concat(otherMatches);
 }
 
 export function applySyntaxSuggestion(
@@ -656,7 +888,7 @@ export function applySyntaxSuggestion(
   const active = getActiveTokenAtCursor(query, safeCursor);
 
   const shouldAppendSpace =
-    !/[:!]$/.test(insertText) ||
+    !ENDS_WITH_COLON_OR_BANG_RE.test(insertText) ||
     insertText === 'folder:' ||
     insertText === 'file:' ||
     insertText === 'audio:' ||
@@ -665,8 +897,9 @@ export function applySyntaxSuggestion(
 
   const before = query.slice(0, active.start);
   const after = query.slice(active.end);
-  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
-  const needsTrailingSpace = shouldAppendSpace && (after.length === 0 || !/^\s/.test(after));
+  const needsLeadingSpace = before.length > 0 && !TRAILING_WS_RE.test(before);
+  const needsTrailingSpace =
+    shouldAppendSpace && (after.length === 0 || !LEADING_WS_RE.test(after));
 
   const prefix = needsLeadingSpace ? `${before} ` : before;
   const suffix = needsTrailingSpace ? ` ${after}` : after;
@@ -675,17 +908,6 @@ export function applySyntaxSuggestion(
     prefix.length + insertText.length + (shouldAppendSpace && after.length === 0 ? 1 : 0);
 
   return { nextQuery, nextCursorPos };
-}
-
-function getStorage(): Storage | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return null;
-    }
-    return window.localStorage;
-  } catch {
-    return null;
-  }
 }
 
 function isValidSavedSearch(item: unknown): item is SavedSearch {
@@ -786,7 +1008,7 @@ export function normalizeDirectoryScopeForCompare(raw: string | null | undefined
     trimmed = trimmed.slice(1, -1).trim();
   }
   if (trimmed.length > 1) {
-    trimmed = trimmed.replace(/\/+$/, '');
+    trimmed = trimmed.replace(TRAILING_SLASHES_RE, '');
   }
   return trimmed;
 }
@@ -795,6 +1017,6 @@ export function formatDirectoryScopeQuery(raw: string): string {
   const normalized = normalizeDirectoryScopeForCompare(raw);
   if (!normalized) return '';
   const withTrailingSlash = normalized === '/' ? '/' : `${normalized}/`;
-  const escaped = withTrailingSlash.replace(/"/g, '\\"');
-  return /\s/.test(withTrailingSlash) ? `"${escaped}"` : withTrailingSlash;
+  const escaped = withTrailingSlash.replace(DOUBLE_QUOTE_GLOBAL_RE, '\\"');
+  return UNICODE_WS_RE.test(withTrailingSlash) ? `"${escaped}"` : withTrailingSlash;
 }

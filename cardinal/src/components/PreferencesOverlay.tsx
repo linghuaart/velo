@@ -1,9 +1,19 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { IconClose16, IconFolderAlt16, IconPlus16, IconRefresh16 } from './icons';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { getWatchRootValidation, isPathInputValid } from '../utils/watchRoot';
+import {
+  eventToTauriShortcut,
+  formatShortcutKeycaps,
+  isModifierOnlyKey,
+} from '../utils/globalShortcuts';
+import { openExternalUrl } from '../utils/shared';
+import { formatBytes } from '../utils/veloQueryFilters';
 import ThemeSwitcher from './ThemeSwitcher';
 import LanguageSwitcher from './LanguageSwitcher';
+import { AiSettingsSection, type AiSettingsSectionProps } from './AiSettingsSection';
+import { PrefsToggleRow } from './PrefsToggleRow';
 import type { ViewMode } from '../types/velo';
 import type { UpdateInfo, UpdaterStatus } from '../hooks/useUpdater';
 import authorAvatarImg from '../assets/author-avatar.webp';
@@ -76,20 +86,32 @@ export type PreferencesOverlayProps = {
   updaterError?: string | null;
   onCheckForUpdates?: () => Promise<void> | void;
   onInstallUpdate?: () => Promise<void> | void;
+  aiSectionProps?: AiSettingsSectionProps;
+  initialSection?: PreferencesSectionId;
+  fullDiskAccessStatus?: 'granted' | 'denied';
+  onOpenFullDiskAccessGuide?: () => void;
 };
 
-type SectionId = 'general' | 'search' | 'indexing' | 'shortcuts' | 'about';
+export type PreferencesSectionId = 'general' | 'search' | 'indexing' | 'ai' | 'shortcuts' | 'about';
+type SectionId = PreferencesSectionId;
 
 type ShortcutFeedback = {
   kind: 'success' | 'error';
   message: string;
 } | null;
 
-const SECTION_ORDER: readonly SectionId[] = ['general', 'search', 'indexing', 'shortcuts', 'about'];
+const SECTION_ORDER: readonly SectionId[] = [
+  'general',
+  'search',
+  'indexing',
+  'ai',
+  'shortcuts',
+  'about',
+];
 const AUTHOR_X_URL = 'https://x.com/waterxig';
 const AUTHOR_GITHUB_URL = 'https://github.com/linghuaart';
 const UPSTREAM_CARDINAL_URL = 'https://github.com/cardisoft/cardinal';
-const CURRENT_APP_VERSION = 'v1.3.0';
+const CURRENT_APP_VERSION = 'v2.0.0';
 const SORT_LIMIT_PRESETS: readonly number[] = [5000, 20000, 50000, 100000];
 const IGNORE_PATH_PRESETS: readonly string[] = [
   '~/Library/Caches',
@@ -125,116 +147,11 @@ const SYNTAX_EXAMPLES: readonly { query: string; labelKey: string }[] = [
   { query: 'ht', labelKey: 'velo.preferences.shortcuts.syntax.pinyinSample' },
 ];
 
-const MODIFIER_ONLY_KEYS = new Set([
-  'Meta',
-  'Control',
-  'Alt',
-  'Shift',
-  'CapsLock',
-  'Fn',
-  'Dead',
-  'Process',
-]);
-
-const CODE_TO_SHORTCUT_KEY: Record<string, string> = {
-  Space: 'Space',
-  Enter: 'Enter',
-  Tab: 'Tab',
-  Backspace: 'Backspace',
-  Delete: 'Delete',
-  ArrowUp: 'Up',
-  ArrowDown: 'Down',
-  ArrowLeft: 'Left',
-  ArrowRight: 'Right',
-  Backquote: '`',
-  Minus: '-',
-  Equal: '=',
-  BracketLeft: '[',
-  BracketRight: ']',
-  Backslash: '\\',
-  Semicolon: ';',
-  Quote: "'",
-  Comma: ',',
-  Period: '.',
-  Slash: '/',
-};
-
 function parseLines(raw: string): string[] {
   return raw
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
-}
-
-function formatShortcutKeycaps(shortcut: string): string[] {
-  const parts = shortcut
-    .split('+')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-
-  return parts.map((part) => {
-    const normalized = part.toLowerCase();
-    if (normalized === 'command' || normalized === 'cmd' || normalized === 'super' || normalized === 'commandorcontrol') {
-      return '⌘';
-    }
-    if (normalized === 'shift') return '⇧';
-    if (normalized === 'alt' || normalized === 'option') return '⌥';
-    if (normalized === 'control' || normalized === 'ctrl') return '⌃';
-    if (normalized === 'space') return 'Space';
-    if (normalized === 'up' || normalized === 'arrowup') return '↑';
-    if (normalized === 'down' || normalized === 'arrowdown') return '↓';
-    if (normalized === 'left' || normalized === 'arrowleft') return '←';
-    if (normalized === 'right' || normalized === 'arrowright') return '→';
-    if (normalized === 'enter' || normalized === 'return') return '↩';
-    return part.length === 1 ? part.toUpperCase() : part;
-  });
-}
-
-function eventToTauriShortcut(event: KeyboardEvent): { ok: true; shortcut: string } | { ok: false; reason: 'ignore' | 'needModifier' } {
-  if (MODIFIER_ONLY_KEYS.has(event.key)) {
-    return { ok: false, reason: 'ignore' };
-  }
-
-  const hasPrimaryModifier = event.metaKey || event.ctrlKey || event.altKey;
-  if (!hasPrimaryModifier) {
-    return { ok: false, reason: 'needModifier' };
-  }
-
-  let keyName = CODE_TO_SHORTCUT_KEY[event.code];
-  if (!keyName) {
-    if (event.code.startsWith('Key') && event.code.length === 4) {
-      keyName = event.code.slice(3).toUpperCase();
-    } else if (event.code.startsWith('Digit') && event.code.length === 6) {
-      keyName = event.code.slice(5);
-    } else if (/^F([1-9]|1[0-2])$/.test(event.code)) {
-      keyName = event.code;
-    } else if (event.key === ' ') {
-      keyName = 'Space';
-    } else if (event.key.length === 1) {
-      keyName = event.key.toUpperCase();
-    } else {
-      return { ok: false, reason: 'ignore' };
-    }
-  }
-
-  const modifiers: string[] = [];
-  if (event.metaKey) modifiers.push('Command');
-  if (event.ctrlKey) modifiers.push('Control');
-  if (event.altKey) modifiers.push('Alt');
-  if (event.shiftKey) modifiers.push('Shift');
-
-  return { ok: true, shortcut: [...modifiers, keyName].join('+') };
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
-  const gb = mb / 1024;
-  return `${gb.toFixed(2)} GB`;
 }
 
 function formatCacheTimestamp(ts: number | null | undefined): string {
@@ -249,21 +166,6 @@ function formatCacheTimestamp(ts: number | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   });
-}
-
-async function openExternalUrl(url: string): Promise<void> {
-  try {
-    const opener = await import('@tauri-apps/plugin-opener');
-    if (typeof opener.openUrl === 'function') {
-      await opener.openUrl(url);
-      return;
-    }
-  } catch {
-    // Fall through to browser fallback outside Tauri runtime.
-  }
-  if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
 }
 
 function VeloBrandMark({ size = 48 }: { size?: number }): React.JSX.Element {
@@ -402,8 +304,13 @@ function SectionIcon({ id }: { id: SectionId }): React.JSX.Element {
       );
     case 'indexing':
       return (
+        <IconFolderAlt16 />
+      );
+    case 'ai':
+      return (
         <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
+          <path d="M8 2.2l1.35 3.65L13 7.2l-3.65 1.35L8 12.2l-1.35-3.65L3 7.2l3.65-1.35L8 2.2z" />
+          <path d="M12.6 11.2l.45 1.15 1.15.45-1.15.45-.45 1.15-.45-1.15-1.15-.45 1.15-.45.45-1.15z" />
         </svg>
       );
     case 'shortcuts':
@@ -476,6 +383,10 @@ export function PreferencesOverlay({
   updaterError = null,
   onCheckForUpdates,
   onInstallUpdate,
+  aiSectionProps,
+  initialSection,
+  fullDiskAccessStatus,
+  onOpenFullDiskAccessGuide,
 }: PreferencesOverlayProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const [thresholdInput, setThresholdInput] = useState<string>(() => sortThreshold.toString());
@@ -501,6 +412,7 @@ export function PreferencesOverlay({
     general: null,
     search: null,
     indexing: null,
+    ai: null,
     shortcuts: null,
     about: null,
   });
@@ -575,19 +487,23 @@ export function PreferencesOverlay({
           return;
         }
 
-        const parsed = eventToTauriShortcut(event);
-        if (!parsed.ok) {
-          if (parsed.reason === 'needModifier') {
-            setShortcutFeedback({
-              kind: 'error',
-              message: t('velo.preferences.shortcuts.recordNeedModifier'),
-            });
-          }
+        if (isModifierOnlyKey(event.key)) {
+          return;
+        }
+        if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+          setShortcutFeedback({
+            kind: 'error',
+            message: t('velo.preferences.shortcuts.recordNeedModifier'),
+          });
+          return;
+        }
+        const shortcut = eventToTauriShortcut(event);
+        if (!shortcut) {
           return;
         }
 
         setIsRecordingShortcut(false);
-        void submitShortcut(parsed.shortcut);
+        void submitShortcut(shortcut);
         return;
       }
 
@@ -685,6 +601,16 @@ export function PreferencesOverlay({
       manualScrollTimerRef.current = null;
     }, 360);
   }, []);
+
+  useEffect(() => {
+    if (!open || !initialSection) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      scrollToSection(initialSection);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [initialSection, open, scrollToSection]);
 
   const commitThreshold = useCallback(() => {
     const numericText = thresholdInput.replace(/[^\d]/g, '');
@@ -933,7 +859,7 @@ export function PreferencesOverlay({
           </div>
 
           <nav className="velo-prefs-nav">
-            {SECTION_ORDER.map((id) => {
+            {SECTION_ORDER.filter((id) => id !== 'ai' || Boolean(aiSectionProps)).map((id) => {
               const isActive = activeSection === id;
               return (
                 <button
@@ -947,13 +873,22 @@ export function PreferencesOverlay({
                     <SectionIcon id={id} />
                   </span>
                   <span className="velo-prefs-nav__label">
-                    {t(`velo.preferences.sections.${id}`)}
+                    {id === 'ai'
+                      ? t('velo.preferences.sections.ai', { defaultValue: 'AI 语义扩展' })
+                      : t(`velo.preferences.sections.${id}`)}
                   </span>
                   {id === 'about' && hasUpdateAvailable ? (
                     <span
                       className="velo-prefs-nav__badge"
                       aria-label={t('velo.preferences.updater.availableBadge')}
                       title={t('velo.preferences.updater.availableBadge')}
+                    />
+                  ) : null}
+                  {id === 'ai' && aiSectionProps?.config.enabled ? (
+                    <span
+                      className="velo-prefs-nav__badge velo-prefs-nav__badge--ai"
+                      aria-label="AI 已启用"
+                      title="AI 语义扩展已启用"
                     />
                   ) : null}
                 </button>
@@ -1005,16 +940,50 @@ export function PreferencesOverlay({
                     onClick={onRequestRescan}
                     disabled={isRescanning}
                   >
-                    <svg viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M13 8a5 5 0 1 1-1.35-3.42" />
-                      <path d="M13 2.5V5h-2.5" />
-                    </svg>
+                    <IconRefresh16 />
                     {isRescanning
                       ? t('velo.preferences.status.rescanning')
                       : t('velo.preferences.status.rescan')}
                   </button>
                 ) : null}
               </div>
+
+              {fullDiskAccessStatus ? (
+                <div
+                  className={`velo-prefs-fda-card velo-prefs-fda-card--${
+                    fullDiskAccessStatus === 'granted' ? 'granted' : 'personal'
+                  }`}
+                >
+                  <div className="velo-prefs-fda-card__body">
+                    <div className="velo-prefs-fda-card__header">
+                      <span className="velo-prefs-row__title">完全磁盘访问权限</span>
+                      <span
+                        className={`velo-prefs-fda-badge velo-prefs-fda-badge--${
+                          fullDiskAccessStatus === 'granted' ? 'granted' : 'personal'
+                        }`}
+                      >
+                        {fullDiskAccessStatus === 'granted'
+                          ? '已授权 · 全盘与聊天文件可用'
+                          : '个人目录模式'}
+                      </span>
+                    </div>
+                    <p className="velo-prefs-row__desc">
+                      {fullDiskAccessStatus === 'granted'
+                        ? '已解锁全盘文件及微信 / 企微 / 飞书文件极速检索。'
+                        : '当前仅检索个人目录；AI 语义搜无需此权限。授权后可解锁全盘与微信 / 企微 / 飞书文件。'}
+                    </p>
+                  </div>
+                  {fullDiskAccessStatus === 'denied' && onOpenFullDiskAccessGuide ? (
+                    <button
+                      type="button"
+                      className="velo-btn velo-btn--secondary velo-btn--xs velo-prefs-fda-card__action"
+                      onClick={onOpenFullDiskAccessGuide}
+                    >
+                      去开启全盘权限
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="velo-prefs-group">
                 <div className="velo-prefs-row">
@@ -1068,29 +1037,13 @@ export function PreferencesOverlay({
                   </div>
                 </div>
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.general.launchInLauncherModeTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.general.launchInLauncherModeHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={launchInLauncherMode}
-                        onChange={(event) => onLaunchInLauncherModeChange?.(event.target.checked)}
-                        disabled={!onLaunchInLauncherModeChange}
-                        aria-label={t('velo.preferences.general.launchInLauncherModeTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.general.launchInLauncherModeTitle')}
+                  description={t('velo.preferences.general.launchInLauncherModeHint')}
+                  checked={launchInLauncherMode}
+                  onChange={(checked) => onLaunchInLauncherModeChange?.(checked)}
+                  disabled={!onLaunchInLauncherModeChange}
+                />
 
                 <div className="velo-prefs-row">
                   <div className="velo-prefs-row__copy">
@@ -1132,26 +1085,12 @@ export function PreferencesOverlay({
                   </div>
                 </div>
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">{t('preferences.trayIcon.label')}</p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.general.trayIconHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={trayIconEnabled}
-                        onChange={(event) => onTrayIconEnabledChange(event.target.checked)}
-                        aria-label={t('preferences.trayIcon.label')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('preferences.trayIcon.label')}
+                  description={t('velo.preferences.general.trayIconHint')}
+                  checked={trayIconEnabled}
+                  onChange={onTrayIconEnabledChange}
+                />
 
                 <div className="velo-prefs-row">
                   <div className="velo-prefs-row__copy">
@@ -1199,149 +1138,53 @@ export function PreferencesOverlay({
               </header>
 
               <div className="velo-prefs-group">
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.search.cleanModeTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.search.cleanModeHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={cleanModeEnabled}
-                        onChange={(event) => onCleanModeEnabledChange?.(event.target.checked)}
-                        disabled={!onCleanModeEnabledChange}
-                        aria-label={t('velo.preferences.search.cleanModeTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.search.cleanModeTitle')}
+                  description={t('velo.preferences.search.cleanModeHint')}
+                  checked={cleanModeEnabled}
+                  onChange={(checked) => onCleanModeEnabledChange?.(checked)}
+                  disabled={!onCleanModeEnabledChange}
+                />
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.search.smartRankingTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.search.smartRankingHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={smartRankingEnabled}
-                        onChange={(event) => onSmartRankingEnabledChange?.(event.target.checked)}
-                        disabled={!onSmartRankingEnabledChange}
-                        aria-label={t('velo.preferences.search.smartRankingTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.search.smartRankingTitle')}
+                  description={t('velo.preferences.search.smartRankingHint')}
+                  checked={smartRankingEnabled}
+                  onChange={(checked) => onSmartRankingEnabledChange?.(checked)}
+                  disabled={!onSmartRankingEnabledChange}
+                />
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.search.quickHomeTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.search.quickHomeHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={quickHomeEnabled}
-                        onChange={(event) => onQuickHomeEnabledChange?.(event.target.checked)}
-                        disabled={!onQuickHomeEnabledChange}
-                        aria-label={t('velo.preferences.search.quickHomeTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.search.quickHomeTitle')}
+                  description={t('velo.preferences.search.quickHomeHint')}
+                  checked={quickHomeEnabled}
+                  onChange={(checked) => onQuickHomeEnabledChange?.(checked)}
+                  disabled={!onQuickHomeEnabledChange}
+                />
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.search.pinyinTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.search.pinyinHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={pinyinEnabled}
-                        onChange={(event) => onPinyinEnabledChange?.(event.target.checked)}
-                        disabled={!onPinyinEnabledChange}
-                        aria-label={t('velo.preferences.search.pinyinTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.search.pinyinTitle')}
+                  description={t('velo.preferences.search.pinyinHint')}
+                  checked={pinyinEnabled}
+                  onChange={(checked) => onPinyinEnabledChange?.(checked)}
+                  disabled={!onPinyinEnabledChange}
+                />
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.search.hideOnOpenTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.search.hideOnOpenHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={hideOnOpen}
-                        onChange={(event) => onHideOnOpenChange?.(event.target.checked)}
-                        disabled={!onHideOnOpenChange}
-                        aria-label={t('velo.preferences.search.hideOnOpenTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.search.hideOnOpenTitle')}
+                  description={t('velo.preferences.search.hideOnOpenHint')}
+                  checked={hideOnOpen}
+                  onChange={(checked) => onHideOnOpenChange?.(checked)}
+                  disabled={!onHideOnOpenChange}
+                />
 
-                <div className="velo-prefs-row">
-                  <div className="velo-prefs-row__copy">
-                    <p className="velo-prefs-row__title">
-                      {t('velo.preferences.search.clearOnQuickLaunchTitle')}
-                    </p>
-                    <p className="velo-prefs-row__desc">
-                      {t('velo.preferences.search.clearOnQuickLaunchHint')}
-                    </p>
-                  </div>
-                  <div className="velo-prefs-row__control">
-                    <label className="preferences-switch velo-prefs-switch">
-                      <input
-                        className="preferences-switch__input"
-                        type="checkbox"
-                        checked={clearOnQuickLaunch}
-                        onChange={(event) => onClearOnQuickLaunchChange?.(event.target.checked)}
-                        disabled={!onClearOnQuickLaunchChange}
-                        aria-label={t('velo.preferences.search.clearOnQuickLaunchTitle')}
-                      />
-                      <span className="preferences-switch__track" aria-hidden="true" />
-                    </label>
-                  </div>
-                </div>
+                <PrefsToggleRow
+                  title={t('velo.preferences.search.clearOnQuickLaunchTitle')}
+                  description={t('velo.preferences.search.clearOnQuickLaunchHint')}
+                  checked={clearOnQuickLaunch}
+                  onChange={(checked) => onClearOnQuickLaunchChange?.(checked)}
+                  disabled={!onClearOnQuickLaunchChange}
+                />
 
                 <div className="velo-prefs-row velo-prefs-row--stacked">
                   <div className="velo-prefs-row__top">
@@ -1418,9 +1261,7 @@ export function PreferencesOverlay({
                       className="velo-btn velo-btn--secondary velo-btn--xs"
                       onClick={() => void handlePickWatchRoot()}
                     >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
-                      </svg>
+                      <IconFolderAlt16 />
                       {t('velo.preferences.indexing.chooseFolder')}
                     </button>
                   </div>
@@ -1480,9 +1321,7 @@ export function PreferencesOverlay({
                       className="velo-btn velo-btn--secondary velo-btn--xs"
                       onClick={() => void handleAddIgnoreFolder()}
                     >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M8 3.5v9M3.5 8h9" />
-                      </svg>
+                      <IconPlus16 />
                       {t('velo.preferences.indexing.addFolder')}
                     </button>
                   </div>
@@ -1546,9 +1385,7 @@ export function PreferencesOverlay({
                       className="velo-btn velo-btn--secondary velo-btn--xs"
                       onClick={() => void handleAddIncludeFolder()}
                     >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M8 3.5v9M3.5 8h9" />
-                      </svg>
+                      <IconPlus16 />
                       {t('velo.preferences.indexing.addFolder')}
                     </button>
                   </div>
@@ -1605,10 +1442,7 @@ export function PreferencesOverlay({
                       title={t('velo.preferences.cache.refresh')}
                       aria-label={t('velo.preferences.cache.refresh')}
                     >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M13 8a5 5 0 1 1-1.35-3.42" />
-                        <path d="M13 2.5V5h-2.5" />
-                      </svg>
+                      <IconRefresh16 />
                     </button>
                   ) : null}
                 </div>
@@ -1684,10 +1518,7 @@ export function PreferencesOverlay({
                       onClick={onRequestRescan}
                       disabled={!onRequestRescan || isRescanning || isColdRebuilding}
                     >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M13 8a5 5 0 1 1-1.35-3.42" />
-                        <path d="M13 2.5V5h-2.5" />
-                      </svg>
+                      <IconRefresh16 />
                       {isRescanning
                         ? t('velo.preferences.cache.warmRescanning')
                         : t('velo.preferences.cache.warmRescan')}
@@ -1710,6 +1541,25 @@ export function PreferencesOverlay({
                 )}
               </div>
             </section>
+
+            {/* 3.5. Optional AI Multimodal Add-on */}
+            {aiSectionProps ? (
+              <section
+                ref={(el) => {
+                  sectionRefs.current.ai = el;
+                }}
+                id="velo-prefs-ai"
+                className="velo-prefs-section"
+              >
+                <header className="velo-prefs-section__header">
+                  <h2 className="velo-prefs-section__title">
+                    {t('ai.settings.tabTitle', { defaultValue: 'AI 语义扩展' })} (
+                    {t('ai.toggle.optInBadge', { defaultValue: '可选' })})
+                  </h2>
+                </header>
+                <AiSettingsSection {...aiSectionProps} />
+              </section>
+            ) : null}
 
             {/* 4. Shortcuts & Syntax */}
             <section
@@ -2166,9 +2016,7 @@ export function PreferencesOverlay({
                 aria-label={t('velo.preferences.about.donate.closeZoom')}
                 title={t('velo.preferences.about.donate.closeZoom')}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-                </svg>
+                <IconClose16 />
               </button>
             </div>
             <div className="velo-qr-lightbox__frame">

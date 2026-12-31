@@ -31,6 +31,9 @@ type SearchBarProps = {
   syntaxSuggestionsEnabled?: boolean;
   onApplyQueryValue?: (nextValue: string) => void;
   onOpenCommandPalette?: () => void;
+  searchMode?: 'fast' | 'ai';
+  onSearchModeChange?: (mode: 'fast' | 'ai') => void;
+  showAiModeToggle?: boolean;
 };
 
 const isCollapsedAtStart = (input: HTMLInputElement): boolean =>
@@ -76,6 +79,9 @@ export function SearchBar({
   syntaxSuggestionsEnabled = false,
   onApplyQueryValue,
   onOpenCommandPalette,
+  searchMode = 'fast',
+  onSearchModeChange,
+  showAiModeToggle = false,
 }: SearchBarProps): React.JSX.Element {
   const directoryInputRef = useRef<HTMLInputElement | null>(null);
   const [cursorPos, setCursorPos] = useState<number>(value.length);
@@ -346,6 +352,34 @@ export function SearchBar({
             <span className="sr-only">{caseSensitiveLabel}</span>
           </label>
         </div>
+        {showAiModeToggle && onSearchModeChange ? (
+          <div
+            className="search-segment velo-ai-mode-switch"
+            role="tablist"
+            aria-label="搜索模式切换"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={searchMode === 'fast'}
+              className={`velo-ai-mode-switch__btn${searchMode === 'fast' ? ' is-active' : ''}`}
+              onClick={() => onSearchModeChange('fast')}
+              title="极速本地文件名搜索 (9ms)"
+            >
+              极速文件名
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={searchMode === 'ai'}
+              className={`velo-ai-mode-switch__btn${searchMode === 'ai' ? ' is-active' : ''}`}
+              onClick={() => onSearchModeChange('ai')}
+              title="切换至 AI 多模态语义与以图搜图工作台"
+            >
+              AI 多模态
+            </button>
+          </div>
+        ) : null}
         {onOpenCommandPalette ? (
           <button
             type="button"

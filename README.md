@@ -1,14 +1,15 @@
 <div align="center">
   <img src="cardinal/app-icon.png" alt="Velo App Icon" width="116" height="116">
   <h1>Velo</h1>
-  <p><strong>面向 macOS 的毫秒级本地文件搜索工具 · 千万级文件瞬间直达，零门槛上手</strong></p>
+  <p><strong>面向 macOS 的毫秒级本地文件搜索 + 可选 EmbeddingGemma 2 本地多模态 AI 工作台 · 千万文件瞬间直达，100% 离线开源</strong></p>
   <p>
     <a href="https://velo.aiac.app">
       <img src="https://img.shields.io/badge/官网-velo.aiac.app-E24A24?style=flat-square&logo=safari&logoColor=white" alt="Velo 官网">
     </a>
-    <a href="https://github.com/linghuaart/velo/releases/download/v1.3.0/Velo_1.3.0_aarch64.dmg">
-      <img src="https://img.shields.io/badge/下载-Velo%20v1.3.0%20DMG%20(9.3MB)-2563EB?style=flat-square&logo=apple&logoColor=white" alt="下载 Velo v1.3.0">
+    <a href="https://github.com/linghuaart/velo/releases/download/v2.0.0/Velo_2.0.0_aarch64.dmg">
+      <img src="https://img.shields.io/badge/下载-Velo%20v2.0.0%20DMG%20(13MB)-2563EB?style=flat-square&logo=apple&logoColor=white" alt="下载 Velo v2.0.0">
     </a>
+    <img src="https://img.shields.io/badge/AI-EmbeddingGemma%202%20本地多模态-7C3AED?style=flat-square" alt="EmbeddingGemma 2 本地多模态">
     <img src="https://img.shields.io/badge/core-Rust%20%2B%20Tauri%20v2-111827?style=flat-square&logo=rust&logoColor=white" alt="Rust + Tauri v2">
     <img src="https://img.shields.io/badge/license-MIT-059669?style=flat-square&logo=opensourceinitiative&logoColor=white" alt="MIT License">
   </p>
@@ -26,18 +27,25 @@
 
 ---
 
-> **为什么做 Velo？**
-> macOS 自带的 Spotlight 在千万级文件下经常漏搜、慢半拍，且对微信/飞书深层目录、中文拼音和开发者多仓库非常不友好。
-> **Velo** 基于优秀的开源内核 [Cardinal](https://github.com/cardisoft/cardinal) 深度重构与迭代，全面聚焦**极致本地搜索体验**：更快的核心索引引擎、零学习成本的中文拼音与路径混搜、默认降噪排序、Spotlight 级极速浮窗、以及“搜完即用”的日常操作闭环。
+> **为什么做 Velo 2.0？**
+> macOS 自带 Spotlight 在千万级文件下经常漏搜、慢半拍，对微信/飞书深层目录、中文拼音和开发者多仓库极不友好；而遇到**乱码命名图库（AI 生成图、截图、产品实拍）**和**海量 PDF/文档正文**时，只靠文件名又彻底抓瞎。
+> **Velo 2.0** 在优秀开源内核 [Cardinal](https://github.com/cardisoft/cardinal) 之上采用 **双引擎隔离架构**：
+> 1. **默认「极速文件名」引擎零负担**：1,412 万文件 9 ms 毫秒直达、零语法拼音混搜、默认智能降噪、Git 项目分组与 Spotlight 浮窗。
+> 2. **全新可选「AI 本地多模态工作台」**（默认关闭，按需开启，绝不拖慢极速搜索）：基于 Google **EmbeddingGemma 2** + 本地 `llama-server` + macOS 原生 Vision OCR，普通 16GB Mac 流畅跑——支持**说画面找图、⌘V 截屏以图搜图、按主色系筛图、文档/PDF/截图文字语义检索、相似款聚类、2D 语义星图与多图并排对比**，100% 离线隐私。
 
 ---
 
 ## 实机界面一览
 
-以下均为 **Velo v1.3.0** 在 **1,412 万已索引文件** Apple Silicon Mac 实机运行截图：
+以下均为 **Velo v2.0.0** 在 Apple Silicon Mac 上的实机运行截图：
 
 <p align="center">
-  <img src="docs/screenshots/search-list.png" alt="Velo v1.3.0 千万文件毫秒检索、默认智能降噪与代码实时预览" width="100%">
+  <img src="docs/screenshots/ai-studio.png" alt="Velo v2.0.0 EmbeddingGemma 2 本地多模态 AI 工作台" width="100%">
+  <sub><strong>v2.0 重磅新模块 · EmbeddingGemma 2 本地多模态工作台（默认关闭，按需启用）</strong>：支持描述画面找乱码名图片、<code>⌘V</code> 剪贴板贴图以图搜图、主色调色盘筛选、相似款聚类、2D 语义星图、多图并排对比与星标/私有标签备注</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/search-list.png" alt="Velo 千万文件毫秒检索、默认智能降噪与代码实时预览" width="100%">
   <sub>千万级全盘检索实测：1,412 万文件中定位 905 处 <code>App.tsx</code> 仅需 <strong>34 毫秒</strong>，自动降噪屏蔽 57 项构建缓存，行内显示彩色 Git 项目徽标与实时预览检查器</sub>
 </p>
 
@@ -61,9 +69,9 @@
       <sub>启动 0ms 卡顿，★ 置顶收藏 <code>⌘1</code> 瞬开，常用目录覆盖桌面、下载、微信、企业微信与飞书文件</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <strong>9 毫秒图片检索 + 原生「复制图片」直粘</strong><br><br>
-      <img src="docs/screenshots/image-preview.png" alt="Velo 图片实时预览与一键复制图片本体" width="100%"><br>
-      <sub>1,412 万文件中 <strong>9 毫秒</strong>锁定图片，一键以 macOS 原生图像写入剪贴板，<code>⌘V</code> 直发微信/飞书</sub>
+      <strong>左侧置顶全盘权限小窗（不遮挡系统设置）</strong><br><br>
+      <img src="docs/screenshots/fda-guide.png" alt="Velo v2.0 左侧停靠置顶全盘权限引导小窗" width="52%"><br>
+      <sub>v2.0 重构权限流：仅在按需访问受保护目录或偏好设置触发，左侧置顶不挡设置窗，支持拖入 / 复制路径 / 一键重启闭环</sub>
     </td>
   </tr>
 </table>
@@ -72,15 +80,16 @@
 
 ## 核心特点
 
-| 能力维度 | Velo 的解决方案 |
+| 能力维度 | Velo 2.0 的解决方案 |
 | :--- | :--- |
-| **⚡ 千万级文件毫秒检索** | 全新连续内存 `SlabArena` + 3-gram 倒排索引 + macOS APFS `getattrlistbulk` 批量扫描；1,065 万文件实机检索常规文件名仅 **~16ms**，启动与空查询零卡顿。 |
+| **🧠 可选本地多模态 AI（EmbeddingGemma 2）** | 默认关闭、零侵入极速热路径；手动启用后按需下载或本地导入 `.gguf` 模型（支持断点续传/手动链接导入），16GB Mac 流畅运行：**自然语言描述搜图、`⌘V` 贴图以图搜图、主色调色盘、macOS Vision OCR、PDF/文档正文语义检索、相似款聚类、2D 语义星图、多图并排对比、星标与自定义标签**。 |
+| **⚡ 千万级文件毫秒检索** | 全新连续内存 `SlabArena` + 3-gram/4-gram 倒排索引 + macOS APFS `getattrlistbulk` 批量扫描；1,412 万文件实机检索图片仅 **9 ms**，v2.0 AI 引擎本地洞察/资产浏览/聚类/星图再获 **54×–2,001×** 实测加速，前端冷启动最大分包缩减 **48.1%**。 |
 | **🎯 零门槛直觉搜索** | 无需背语法：直接支持 **中文全拼 / 首字母 / 混拼**（如 `ht` 命中 `合同`）、**跨目录+文件名无缝混搜**（如 `cardinal app` 定位仓库内文件）、**模糊容错匹配**（如 `pkgjson` 命中 `package.json`）。 |
 | **🛡️ 默认纯净降噪模式** | 一键开关默认自动屏蔽 `node_modules`、`.git`、系统缓存与 `.app/Contents` 内部碎片（完整保留 App 本体及微信/企业微信/飞书文件），让第 1 条结果就是你真正要找的文件。 |
 | **🚀 极速浮窗 × 完整工作台** | `⌘⇧Space` 呼出 Spotlight 风格**极速浮窗**（敲字 → `↓` → `↵` 打开即隐身，不打断工作流）；按 `Tab` 或 `⌘⇧M` 丝滑展开为**完整工作台**（筛选栏 + 实时预览检查器 + 列表/缩略图/项目分组三视图）。 |
 | **📂 按 Git 项目分组 & 行内徽标** | 多仓库开发者神器：列表行内自带低饱和度项目徽标；一键切换「项目分组」自动识别真实 `.git` 与 Git Worktree 分支、自动折叠构建产物，支持单项目一键限定搜索或直达终端。 |
-| **✨ 搜完即用的高频闭环** | 首页 **★ 星标置顶** + 最近打开统一 `⌘1–⌘9` 直达；**图片一键复制图像本体**（直接 `⌘V` 粘进微信/飞书发图）；状态栏零 I/O 实时统计命中目录数与体积；原生文件拖拽 & Quick Look 预览。 |
-| **🔒 隐私优先 + 自动签名更新** | 100% 本地离线索引与检索，零账号、零遥测、零云端上传；内置基于 Ed25519 公钥验签的原生自动升级通道，新版本一键安全更新。 |
+| **✨ 搜完即用 & 无痛权限引导** | 首页 **★ 星标置顶** + 最近打开统一 `⌘1–⌘9` 直达；**图片一键复制图像本体**（直接 `⌘V` 粘进微信/飞书）；全新 **360×468 左侧置顶权限引导小窗**（拖入 + `⌘⇧G` 路径复制 + 一键重启闭环），零红点焦虑横幅。 |
+| **🔒 隐私优先 + 自动签名更新** | 100% 本地离线索引与多模态推理，零账号、零遥测、零云端上传；内置基于 Ed25519 公钥验签的原生自动升级通道，新版本一键安全更新。 |
 
 ---
 
@@ -107,13 +116,26 @@
 
 > 实机千万级文件验证：本机 **14,126,427** 个索引节点下检索 `app-icon.png` 仅 **9 ms**，检索 `App.tsx`（905 条结果）仅 **34 ms**；首页空查询跳过全量 IPC 序列化，冷启动立即可用。
 
+### 3. v2.0 AI 多模态检索引擎与前端性能（`velo_ai_perf --release` & `bench-frontend.mjs`）
+
+| 场景（2,000 文档 / 3,000 向量 / 600 图） | 优化前基线 | v2.0 优化后 | 实测提速 / 降幅 |
+| :--- | :---: | :---: | :---: |
+| 图库洞察统计（`library_insights_2000_docs`） | `4.921 ms` | **`0.0025 ms`** | **2,001×** |
+| 条件筛选资产浏览（`browse_assets_filtered_2000`） | `3.348 ms` | **`0.0327 ms`** | **102.4×** |
+| 相似款自动聚类（`similar_clusters_600_images`） | `8.386 ms` | **`0.0869 ms`** | **96.5×** |
+| 2D 语义星图聚焦切换（`visual_map_focus_600`） | `10.595 ms` | **`0.1760 ms`** | **60.2×** |
+| 相似图向量召回（`find_similar_top20_3000`） | `2.067 ms` | **`0.452 ms`** | **4.57×** |
+| 前端冷启动最大 JS 分包（`App-*.js`） | `369.73 KiB` | **`191.89 KiB`** | **-48.1%** |
+
+> 自动化质量基线：全仓 **1,733 项测试全部通过**（`search-cache` 1,206 + `src-tauri` 82 + `velo-ai` 34 + `velo-ai-runtime` 29 + 前端 Vitest 382）。
+
 ---
 
 ## 快速安装与权限引导
 
 ### 第一步：下载安装
 
-1. 直接下载最新正式版：**[Velo_1.3.0_aarch64.dmg（9.3 MB · Apple Silicon）](https://github.com/linghuaart/velo/releases/download/v1.3.0/Velo_1.3.0_aarch64.dmg)**，或前往 [GitHub Releases](https://github.com/linghuaart/velo/releases) 与 [Velo 官网下载页](https://velo.aiac.app/download) 获取 SHA-256 校验值。
+1. 直接下载最新正式版：**[Velo_2.0.0_aarch64.dmg（13 MB · Apple Silicon）](https://github.com/linghuaart/velo/releases/download/v2.0.0/Velo_2.0.0_aarch64.dmg)**，或前往 [GitHub Releases](https://github.com/linghuaart/velo/releases) 与 [Velo 官网下载页](https://velo.aiac.app/download) 获取 SHA-256 校验值。
 2. 双击打开 `.dmg`，将 **Velo** 拖入右侧 **Applications（应用程序）** 文件夹。
 
 > **💡 首次打开遇到“已损坏 / 无法验证开发者”提示怎么办？**
@@ -122,13 +144,11 @@
 > xattr -cr /Applications/Velo.app
 > ```
 
-### 第二步：零拦截即刻开搜 & 按需开启全盘权限
+### 第二步：零拦截即刻开搜 & 按需开启全盘权限 / AI 模块
 
-- **开箱即用**：首次启动 Velo **不会弹窗拦路**，自动进入「个人目录模式」，立即可检索桌面、文稿、下载等常用目录。
-- **解锁全盘 & 微信/飞书文件（推荐）**：
-  1. 点击顶部横幅右侧的 **「去开启全盘权限」**，再点 **「打开系统设置」**（已适配新版 macOS 直达「完全磁盘访问权限」页）。
-  2. 直接把引导卡片上的 **`Velo.app` 图标拖进系统设置右侧列表**，打开开关（或点击 `+` 选中 `/Applications/Velo.app`）。
-  3. 若系统弹出安全确认框，请点击左下角 **「绕过系统保护」** 并验证指纹/密码，重启 Velo 后即可自动全盘秒级建库。
+- **开箱即用，零红点打扰**：首次启动 Velo **不会弹窗拦路**，也不在顶栏挂常驻红点横幅，立即可检索个人目录；AI 多模态模块仅索引你主动选择的文件夹，**无需全盘权限也能直接使用**。
+- **解锁全盘 & 微信/飞书文件（按需）**：点击首页带锁标的微信/企微/飞书目录，或在「偏好设置 → 通用与外观」点击 **「去开启全盘权限」**，Velo 会弹出 **左侧停靠 360×468 置顶小窗** 与系统设置并排：支持直接拖入 `Velo.app`、一键 `复制路径 (⌘⇧G)`、`访达显示` 与授权后 **「一键重启 Velo 生效」**。
+- **按需启用本地 AI 多模态**：打开 `偏好设置 → AI 语义扩展` → 开启模块 → 一键下载（或复制官方链接手动下载后直接本地导入 `.gguf` 模型与 `llama-server`）→ 选择要索引的素材/文档目录即可。
 
 ---
 
